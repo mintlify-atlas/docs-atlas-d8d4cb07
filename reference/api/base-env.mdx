@@ -1,0 +1,494 @@
+---
+title: 'BaseEnv'
+description: 'API reference for the ManiSkill BaseEnv class and gym.make() interface.'
+keywords: ['BaseEnv', 'gym.make', 'environment', 'parallel', 'GPU simulation']
+---
+
+# BaseEnv
+
+`BaseEnv` is the superclass for all ManiSkill environments. It extends `gymnasium.Env` and adds support for GPU-parallelized simulation, batched observations and actions, and multi-modal sensor rendering.
+
+All tasks are created via the standard `gymnasium.make` interface.
+
+```python
+import gymnasium as gym
+import mani_skill.envs  # registers all environments
+
+env = gym.make("PickCube-v1", num_envs=4, obs_mode="rgb+depth", render_mode="rgb_array")
+obs, info = env.reset(seed=42)
+```
+
+## Class attributes
+
+These class-level attributes are defined by each task subclass and describe the task's capabilities.
+
+<ResponseField name="SUPPORTED_ROBOTS" type="list[str | tuple[str, ...]] | None">
+  Restricts which robot UIDs or tuples of robot UIDs are valid for this task. If `None`, any robot is accepted. During environment creation, a warning is logged if `robot_uids` is not in this list.
+</ResponseField>
+
+<ResponseField name="SUPPORTED_OBS_MODES" type="tuple[str, ...]">
+  Observation modes the environment accepts. The base class declares:
+  `("state", "state_dict", "none", "sensor_data", "any_textures", "pointcloud")`.
+  The special value `"any_textures"` indicates that arbitrary combinations of camera texture names are allowed (e.g. `"rgb+depth"`, `"normal+segmentation"`).
+</ResponseField>
+
+<ResponseField name="SUPPORTED_REWARD_MODES" type="tuple[str, ...]" default='("normalized_dense", "dense", "sparse", "none")'>
+  Reward modes available. `"none"` always returns zero reward.
+</ResponseField>
+
+<ResponseField name="SUPPORTED_RENDER_MODES" type="tuple[str, ...]" default='("human", "rgb_array", "sensors", "all")'>
+  Render modes registered for `env.render()`.
+</ResponseField>
+
+<ResponseField name="MAX_NUM_STEPS" type="int | None">
+  Optional cap on episode length. Defined by individual task subclasses; `None` means no fixed limit.
+</ResponseField>
+
+---
+
+## Constructor parameters
+
+All parameters can be passed to `gym.make` as keyword arguments.
+
+<ParamField path="body.num_envs" type="int" default="1">
+  Number of parallel environments to run. When `num_envs=1` a PhysX CPU backend is used by default. When `num_envs > 1` the PhysX GPU backend is used automatically (unless overridden by `sim_backend`).
+
+  <Note>
+    Not all tasks benefit from GPU parallelization. Tasks with many moving objects may be faster on CPU with `multiprocessing` via `gymnasium.vector.AsyncVectorEnv`.
+  </Note>
+</ParamField>
+
+<ParamField path="body.obs_mode" type="str" default="state">
+  Observation mode. Must be one of the values in `SUPPORTED_OBS_MODES`, or any combination of texture names when `"any_textures"` is in `SUPPORTED_OBS_MODES`.
+
+  | Value | Description |
+  |---|---|
+  | `"state"` | Flat vector of proprioceptive and task state |
+  | `"state_dict"` | Nested dictionary of proprioceptive and task state |
+  | `"none"` | No observation data (useful for MPC) |
+  | `"sensor_data"` | Raw texture buffers from all sensors |
+  | `"rgb"` | RGB images + state |
+  | `"depth"` | Depth images + state |
+  | `"rgbd"` | RGB and depth images + state |
+  | `"rgb+depth"` | Same as `"rgbd"` |
+  | `"pointcloud"` | Point cloud constructed from depth sensors + state |
+  | `"segmentation"` | Segmentation maps + state |
+  | Custom combos | e.g. `"rgb+depth+segmentation"`, `"normal+albedo"` (requires `"any_textures"`) |
+</ParamField>
+
+<ParamField path="body.reward_mode" type="str" default="normalized_dense">
+  Reward mode. Must be one of `SUPPORTED_REWARD_MODES`.
+
+  | Value | Description |
+  |---|---|
+  | `"normalized_dense"` | Dense reward normalized to roughly `[0, 1]` |
+  | `"dense"` | Dense shaped reward |
+  | `"sparse"` | `+1` on success, `-1` on failure, `0` otherwise |
+  | `"none"` | Always returns `0` |
+</ParamField>
+
+<ParamField path="body.control_mode" type="str | None" default="None">
+  Control mode for the agent. Each robot registers its own supported controllers. Pass `None` to use the robot's default controller.
+</ParamField>
+
+<ParamField path="body.render_mode" type="str | None" default="None">
+  Render mode used by `env.render()`. Must be one of `SUPPORTED_RENDER_MODES` or `None`.
+
+  | Value | Description |
+  |---|---|
+  | `"human"` | Opens an interactive GUI viewer |
+  | `"rgb_array"` | Returns an `(H, W, 3)` image from human render cameras |
+  | `"sensors"` | Returns a tiled image from all sensor cameras |
+  | `"all"` | Returns a combined image of human render cameras and sensors |
+</ParamField>
+
+<ParamField path="body.shader_dir" type="str | None" default="None">
+  <Warning>
+    Deprecated since ManiSkill v3. Use `sensor_configs` or `human_render_camera_configs` with a `shader_pack` key instead.
+  </Warning>
+  Legacy override for the shader used on all cameras. Options: `"default"`, `"rt"`, `"rt-fast"`.
+</ParamField>
+
+<ParamField path="body.enable_shadow" type="bool" default="false">
+  Whether to enable shadow rendering for directional lights. Shadows use a 2048×2048 shadow map and impose a rendering cost.
+</ParamField>
+
+<ParamField path="body.sensor_configs" type="dict" default="{}">
+  Override defaults for sensor cameras (cameras whose data appears in observations). Accepts a flat dictionary.
+
+  - Keys matching a sensor name (e.g. `"base_camera"`) apply only to that sensor.
+  - All other keys apply globally to every sensor.
+
+  Common override keys: `width`, `height`, `fov`, `near`, `far`, `shader_pack`.
+
+  ```python
+  env = gym.make(
+      "PickCube-v1",
+      sensor_configs={"width": 256, "height": 256, "shader_pack": "rt-fast"},
+  )
+  ```
+
+  See [CameraConfig](/reference/api/sensors#cameraconfig) for all available fields.
+</ParamField>
+
+<ParamField path="body.human_render_camera_configs" type="dict" default="{}">
+  Override defaults for human render cameras (cameras used by `render_mode="rgb_array"`). Same key structure as `sensor_configs`.
+</ParamField>
+
+<ParamField path="body.viewer_camera_configs" type="dict" default="{}">
+  Override defaults for the interactive GUI viewer camera. Same key structure as `sensor_configs`.
+</ParamField>
+
+<ParamField path="body.robot_uids" type="str | BaseAgent | list[str | BaseAgent] | None" default="None">
+  Robot(s) to instantiate. Can be a registered robot UID string, a `BaseAgent` subclass, or a list/tuple of those for multi-robot tasks. The value `"none"` creates a task with no robot.
+</ParamField>
+
+<ParamField path="body.sim_config" type="SimConfig | dict" default="{}">
+  Simulation configuration overrides. Pass a dictionary to override only specific fields, or a full `SimConfig` dataclass instance.
+
+  <Expandable title="SimConfig fields">
+    <ResponseField name="spacing" type="float" default="5.0">
+      Distance in meters between parallel environments in the GPU grid. Increase if objects can fly across scene boundaries.
+    </ResponseField>
+    <ResponseField name="sim_freq" type="int" default="100">
+      Physics simulation frequency in Hz.
+    </ResponseField>
+    <ResponseField name="control_freq" type="int" default="20">
+      Agent control frequency in Hz. Each call to `env.step()` runs `sim_freq / control_freq` physics steps.
+    </ResponseField>
+    <ResponseField name="gpu_memory_config" type="GPUMemoryConfig">
+      GPU memory allocation settings for the PhysX GPU backend.
+    </ResponseField>
+    <ResponseField name="scene_config" type="SceneConfig">
+      Scene-level physics settings: solver iterations, gravity, friction, CCD, etc.
+    </ResponseField>
+    <ResponseField name="default_materials_config" type="DefaultMaterialsConfig">
+      Default material properties (static friction, dynamic friction, restitution).
+    </ResponseField>
+  </Expandable>
+
+  ```python
+  env = gym.make(
+      "PickCube-v1",
+      sim_config=dict(
+          sim_freq=200,
+          control_freq=20,
+          scene_config=dict(solver_position_iterations=25),
+      ),
+  )
+  ```
+</ParamField>
+
+<ParamField path="body.reconfiguration_freq" type="int | None" default="None">
+  How often to call the full scene reconfiguration during `env.reset()`. `0` means reconfigure once at creation and never again. `1` means reconfigure on every reset. Higher values reconfigure every N resets. `None` defaults to `0`.
+</ParamField>
+
+<ParamField path="body.sim_backend" type="str" default='"auto"'>
+  Physics simulation backend to use.
+
+  | Value | Description |
+  |---|---|
+  | `"auto"` | CPU when `num_envs=1`, GPU otherwise |
+  | `"physx_cpu"` | Force PhysX CPU backend (only `num_envs=1` supported) |
+  | `"physx_cuda"` | Force PhysX GPU backend |
+  | `"physx_cuda:n"` | GPU backend on device `n` (e.g. `"physx_cuda:1"`) |
+</ParamField>
+
+<ParamField path="body.render_backend" type="str" default='"gpu"'>
+  Rendering backend to use.
+
+  | Value | Description |
+  |---|---|
+  | `"gpu"` / `"sapien_cuda"` | Auto-select a GPU for rendering |
+  | `"sapien_cuda:n"` | Render on GPU device `n` |
+  | `"cpu"` / `"sapien_cpu"` | Render on CPU |
+  | `"none"` / `None` | Disable rendering entirely |
+</ParamField>
+
+<ParamField path="body.parallel_in_single_scene" type="bool" default="false">
+  When `True`, all parallel environments are placed in a single scene and rendered together in one view. Useful for generating overview videos, but slows down simulation and is incompatible with sensor-based observation modes (`"rgb"`, `"depth"`, `"rgbd"`, `"sensor_data"`, `"pointcloud"`).
+</ParamField>
+
+<ParamField path="body.enhanced_determinism" type="bool" default="false">
+  When `True`, the episode RNG is reset on every call to `env.reset()` regardless of whether a seed is provided. Recommended approach is to pass seeds directly to `env.reset()` instead.
+</ParamField>
+
+---
+
+## Properties
+
+<ResponseField name="observation_space" type="gymnasium.Space">
+  Batched observation space with shape `(num_envs, ...)`.
+</ResponseField>
+
+<ResponseField name="single_observation_space" type="gymnasium.Space">
+  Unbatched observation space for a single environment instance.
+</ResponseField>
+
+<ResponseField name="action_space" type="gymnasium.Space">
+  Batched action space for the agent. Shape includes the `num_envs` batch dimension.
+</ResponseField>
+
+<ResponseField name="single_action_space" type="gymnasium.Space">
+  Unbatched action space for a single environment instance.
+</ResponseField>
+
+<ResponseField name="obs_mode" type="str">
+  The active observation mode (read-only).
+</ResponseField>
+
+<ResponseField name="reward_mode" type="str">
+  The active reward mode (read-only).
+</ResponseField>
+
+<ResponseField name="control_mode" type="str">
+  The active control mode of the agent (read-only).
+</ResponseField>
+
+<ResponseField name="num_envs" type="int">
+  Number of parallel environments.
+</ResponseField>
+
+<ResponseField name="gpu_sim_enabled" type="bool">
+  Whether the GPU physics backend is active.
+</ResponseField>
+
+<ResponseField name="sim_freq" type="int">
+  Physics simulation frequency in Hz.
+</ResponseField>
+
+<ResponseField name="control_freq" type="int">
+  Agent control frequency in Hz.
+</ResponseField>
+
+<ResponseField name="sim_timestep" type="float">
+  Physics timestep: `1.0 / sim_freq`.
+</ResponseField>
+
+<ResponseField name="control_timestep" type="float">
+  Control timestep: `1.0 / control_freq`.
+</ResponseField>
+
+<ResponseField name="elapsed_steps" type="torch.Tensor">
+  Number of steps elapsed in each parallel environment. Shape `(num_envs,)`, dtype `torch.int32`.
+</ResponseField>
+
+<ResponseField name="viewer" type="sapien.utils.Viewer | None">
+  The active GUI viewer, or `None` if no viewer has been opened.
+</ResponseField>
+
+---
+
+## Methods
+
+### reset
+
+```python
+env.reset(seed=None, options=None) -> tuple[obs, info]
+```
+
+Resets the environment and returns the initial observation and info dictionary.
+
+<ParamField path="body.seed" type="int | list[int] | None" default="None">
+  Random seed(s). Pass a single `int` for a seeded reset, a list of ints to seed each parallel environment individually, or `None` for an unseeded reset.
+</ParamField>
+
+<ParamField path="body.options" type="dict | None" default="None">
+  Reset options dictionary. Supported keys:
+
+  <Expandable title="options keys">
+    <ResponseField name="reconfigure" type="bool" default="false">
+      Force a full scene reconfiguration, rebuilding all actors, sensors, and lighting.
+    </ResponseField>
+    <ResponseField name="env_idx" type="torch.Tensor">
+      Indices of parallel environments to reset. If omitted, all environments reset.
+    </ResponseField>
+    <ResponseField name="reset_to_env_states" type="dict">
+      Reset to specific environment states rather than calling `_initialize_episode`. Must contain `"env_states"` (dict or flat tensor) and optionally `"obs"` to skip observation generation.
+    </ResponseField>
+  </Expandable>
+</ParamField>
+
+Returns `(obs, info)` where `info["reconfigure"]` is `True` if a full reconfiguration occurred.
+
+---
+
+### step
+
+```python
+env.step(action) -> tuple[obs, reward, terminated, truncated, info]
+```
+
+Advances the environment by one control step. Actions are clipped to the action space. Pass `None` to advance simulation without sending a control signal.
+
+Returns batched tensors of shape `(num_envs, ...)`. All outputs are `torch.Tensor` on the simulation device unless wrapped with `CPUGymWrapper`.
+
+---
+
+### render
+
+```python
+env.render() -> torch.Tensor | sapien.utils.Viewer
+```
+
+Renders based on `render_mode`:
+
+- `"human"` — opens and updates the interactive GUI viewer, returns the viewer object.
+- `"rgb_array"` — returns `(num_envs, H, W, 3)` uint8 tensor from human render cameras.
+- `"sensors"` — returns a tiled image of all sensor outputs.
+- `"all"` — returns combined human render and sensor outputs.
+
+<Note>
+  `render_mode` must be set at construction time via `gym.make`. It cannot be changed after creation.
+</Note>
+
+---
+
+### render_human
+
+```python
+env.render_human() -> sapien.utils.Viewer
+```
+
+Opens the interactive GUI viewer and renders the current state. Objects in `_hidden_objects` are shown during human rendering. Returns the viewer object.
+
+---
+
+### render_rgb_array
+
+```python
+env.render_rgb_array(camera_name=None) -> torch.Tensor
+```
+
+Captures images from human render cameras. Returns shape `(num_envs, H, W, 3)`. If `camera_name` is specified, returns only that camera's output.
+
+---
+
+### render_sensors
+
+```python
+env.render_sensors() -> torch.Tensor
+```
+
+Returns a tiled image of all sensor observations as RGB visualizations.
+
+---
+
+### close
+
+```python
+env.close()
+```
+
+Cleans up the simulation scene, releases GPU memory, and closes the viewer if open.
+
+---
+
+### get_obs
+
+```python
+env.get_obs(info=None, unflattened=False) -> dict | torch.Tensor
+```
+
+Returns the current observation without stepping. If `info` is `None`, it calls `get_info()` internally.
+
+---
+
+### get_state_dict / set_state_dict
+
+```python
+env.get_state_dict() -> dict
+env.set_state_dict(state: dict, env_idx=None)
+```
+
+Get or set the full simulation state as a nested dictionary. Useful for saving and restoring specific environment configurations.
+
+---
+
+### get_state / set_state
+
+```python
+env.get_state() -> torch.Tensor
+env.set_state(state: torch.Tensor, env_idx=None)
+```
+
+Flat vector equivalents of `get_state_dict` / `set_state_dict`. The ordering matches the flattened structure of the state dictionary.
+
+---
+
+### get_sensor_images
+
+```python
+env.get_sensor_images() -> dict[str, dict[str, torch.Tensor]]
+```
+
+Returns RGB visualizations of all sensor outputs as a nested dictionary mapping sensor name → texture name → tensor.
+
+---
+
+### get_sensor_params
+
+```python
+env.get_sensor_params() -> dict[str, dict[str, torch.Tensor]]
+```
+
+Returns camera parameters for all sensors: `extrinsic_cv`, `cam2world_gl`, `intrinsic_cv`.
+
+---
+
+## Usage examples
+
+<CodeGroup>
+
+```python basic_usage.py
+import gymnasium as gym
+import mani_skill.envs
+
+env = gym.make("PickCube-v1", num_envs=1, obs_mode="state", render_mode="rgb_array")
+obs, info = env.reset(seed=0)
+
+for _ in range(200):
+    action = env.action_space.sample()
+    obs, reward, terminated, truncated, info = env.step(action)
+    if terminated.any() or truncated.any():
+        obs, info = env.reset()
+
+env.close()
+```
+
+```python gpu_parallel.py
+import gymnasium as gym
+import mani_skill.envs
+
+# 64 parallel environments on GPU
+env = gym.make(
+    "PickCube-v1",
+    num_envs=64,
+    obs_mode="rgb+depth",
+    reward_mode="dense",
+    sim_backend="physx_cuda",
+)
+obs, info = env.reset(seed=list(range(64)))
+
+for _ in range(100):
+    action = env.action_space.sample()
+    obs, reward, terminated, truncated, info = env.step(action)
+```
+
+```python custom_sensors.py
+import gymnasium as gym
+import mani_skill.envs
+
+env = gym.make(
+    "PickCube-v1",
+    obs_mode="rgb+depth",
+    sensor_configs={
+        "width": 256,
+        "height": 256,
+        "fov": 1.0,
+        "shader_pack": "default",
+    },
+)
+```
+
+</CodeGroup>

@@ -1,0 +1,289 @@
+---
+title: 'Docker'
+description: 'Run ManiSkill in Docker with GPU passthrough for NVIDIA hardware, headless rendering, and both CPU and GPU simulation backends.'
+keywords: ['docker', 'container', 'nvidia', 'gpu', 'headless', 'vulkan', 'deployment']
+---
+
+Docker packages ManiSkill and its dependencies into a portable container that runs consistently across machines. Combined with the [NVIDIA Container Toolkit](https://github.com/NVIDIA/nvidia-docker), GPU-accelerated simulation and Vulkan rendering work inside the container without additional configuration.
+
+## Prerequisites
+
+<Steps>
+  <Step title="Install Docker">
+    Install Docker Engine following the [official instructions](https://docs.docker.com/engine/install/). Complete the [Linux post-install steps](https://docs.docker.com/engine/install/linux-postinstall/) so you can run Docker without `sudo`.
+
+    Verify the installation:
+
+    ```bash
+    docker run hello-world
+    ```
+  </Step>
+  <Step title="Install the NVIDIA Container Toolkit">
+    The NVIDIA Container Toolkit ([nvidia-docker v2](https://github.com/NVIDIA/nvidia-docker)) exposes the host GPU inside containers. Install it following the [official guide](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html#docker).
+
+    Verify GPU access from inside Docker:
+
+    ```bash
+    docker run --rm --gpus all nvidia/cuda:11.3.1-base-ubuntu20.04 nvidia-smi
+    ```
+  </Step>
+</Steps>
+
+## Available Docker images
+
+| Image | Description |
+|-------|-------------|
+| `maniskill/base` | Official ManiSkill image. Includes ManiSkill, PyTorch, Miniconda, Vulkan libraries, and the PhysX GPU binary. |
+
+The Dockerfile is published at [`docker/Dockerfile`](https://github.com/haosulab/ManiSkill/blob/main/docker/Dockerfile) in the ManiSkill repository.
+
+### What the image contains
+
+The image is built on `nvidia/cudagl:11.3.1-devel-ubuntu20.04` and installs:
+
+- System packages: `libegl1`, `libxext6`, `libvulkan1`, `vulkan-utils`, `xvfb`, build tools
+- Miniconda with Python 3.9
+- `mani-skill` (latest release) and `torch`
+- Vulkan ICD configuration for NVIDIA (`nvidia_icd.json`, `nvidia_layers.json`)
+- PhysX GPU binary pre-downloaded via Sapien
+
+```dockerfile
+FROM nvidia/cudagl:11.3.1-devel-ubuntu20.04
+ENV NVIDIA_DRIVER_CAPABILITIES=all
+ARG PYTHON_VERSION=3.9
+
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    libegl1 libxext6 libjpeg-dev libpng-dev libvulkan1 \
+    vulkan-utils xvfb build-essential cmake curl git wget \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY nvidia_icd.json /usr/share/vulkan/icd.d/nvidia_icd.json
+COPY nvidia_layers.json /etc/vulkan/implicit_layer.d/nvidia_layers.json
+
+RUN pip install --upgrade mani-skill==3.0.0b22 && pip cache purge
+RUN pip install torch
+
+# pre-download PhysX GPU binary
+RUN python -c "exec('import sapien.physx as physx;\ntry:\n  physx.enable_gpu()\nexcept:\n  pass;')"
+```
+
+## Running ManiSkill in Docker
+
+### Pull the image
+
+```bash
+docker pull maniskill/base
+```
+
+### Run CPU simulation
+
+```bash
+docker run --rm -it --gpus all --pid host maniskill/base \
+    python -m mani_skill.examples.demo_random_action
+```
+
+### Run GPU simulation
+
+```bash
+docker run --rm -it --gpus all --pid host maniskill/base \
+    python -m mani_skill.examples.benchmarking.gpu_sim
+```
+
+The `--pid host` flag shares the host PID namespace, which is required by some Sapien internals. `--gpus all` passes all available NVIDIA GPUs through to the container.
+
+<Warning>
+GUI rendering (`--enable-sapien-viewer`) is not available inside a container without additional X11 forwarding setup. Use video recording instead.
+</Warning>
+
+## Headless rendering
+
+Inside a Docker container there is no display server. ManiSkill environments can still produce RGB observations and record videos using off-screen rendering; no `$DISPLAY` is required.
+
+### Record a video instead of rendering a GUI
+
+Pass `--record-dir` to demo scripts to write MP4 files instead of opening a window:
+
+```bash
+docker run --rm -it --gpus all --pid host \
+    -v /host/output:/output \
+    maniskill/base \
+    python -m mani_skill.examples.demo_random_action \
+        -e PickCube-v1 \
+        --record-dir /output
+```
+
+The video will be written to `/host/output` on the host machine via the bind mount.
+
+### Verify off-screen rendering works
+
+```bash
+docker run --rm -it --gpus all --pid host maniskill/base python - <<'EOF'
+import gymnasium as gym
+import mani_skill.envs
+env = gym.make("PickCube-v1", obs_mode="rgb", render_mode="rgb_array")
+env.reset()
+frame = env.render()
+print("Frame shape:", frame.shape)  # (H, W, 3)
+env.close()
+EOF
+```
+
+## GPU passthrough for NVIDIA
+
+GPU simulation and Vulkan rendering both rely on the NVIDIA Container Toolkit and the Vulkan ICD files bundled in the image.
+
+### Vulkan ICD configuration
+
+The image ships two JSON files that tell the Vulkan loader which driver to use inside the container:
+
+```json
+// /usr/share/vulkan/icd.d/nvidia_icd.json
+{
+    "file_format_version": "1.0.0",
+    "ICD": {
+        "library_path": "libGLX_nvidia.so.0",
+        "api_version": "1.2.155"
+    }
+}
+```
+
+```json
+// /etc/vulkan/implicit_layer.d/nvidia_layers.json
+{
+    "file_format_version": "1.0.0",
+    "layer": {
+        "name": "VK_LAYER_NV_optimus",
+        "type": "INSTANCE",
+        "library_path": "libGLX_nvidia.so.0",
+        "api_version": "1.2.155",
+        "enable_environment": {
+            "__NV_PRIME_RENDER_OFFLOAD": "1"
+        }
+    }
+}
+```
+
+### Required environment variable
+
+The `NVIDIA_DRIVER_CAPABILITIES=all` environment variable is set in the Dockerfile. It grants the container access to all driver capability domains including `graphics`, `compute`, `video`, and `display`. If you build a custom image, include this variable.
+
+### Selecting a specific GPU
+
+To restrict the container to one GPU, use `--gpus device=<index>`:
+
+```bash
+docker run --rm -it --gpus device=0 --pid host maniskill/base \
+    python -m mani_skill.examples.benchmarking.gpu_sim
+```
+
+## Docker Compose setup
+
+For repeatable multi-container workflows (for example, a training job alongside a replay buffer server), use Docker Compose.
+
+```yaml
+# docker-compose.yml
+services:
+  maniskill:
+    image: maniskill/base
+    runtime: nvidia
+    pid: host
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=all
+    volumes:
+      - ./checkpoints:/checkpoints
+      - ./data:/data
+    command: >
+      python -m mani_skill.examples.demo_random_action
+        -e PickCube-v1
+        --record-dir /data
+
+  training:
+    image: maniskill/base
+    runtime: nvidia
+    pid: host
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=all
+    volumes:
+      - ./checkpoints:/checkpoints
+    depends_on:
+      - maniskill
+    command: python train.py --checkpoint-dir /checkpoints
+```
+
+Start all services:
+
+```bash
+docker compose up
+```
+
+<Tip>
+Use `restart: unless-stopped` on long-running training containers to survive transient container failures without losing progress (assuming your training script saves checkpoints periodically).
+</Tip>
+
+## Environment variables
+
+| Variable | Description |
+|----------|-------------|
+| `NVIDIA_VISIBLE_DEVICES` | GPUs exposed to the container. Set to `all` or a comma-separated list of device indices. |
+| `NVIDIA_DRIVER_CAPABILITIES` | Driver feature domains to enable. Set to `all` for simulation and rendering. |
+| `DISPLAY` | X11 display address. Required only if running GUI applications with X11 forwarding. |
+| `MS_ASSET_DIR` | Override the default ManiSkill asset directory path inside the container. |
+
+## Building a custom image
+
+If you need to pin a different ManiSkill version or add project-specific dependencies, extend the base image:
+
+```dockerfile
+FROM maniskill/base
+
+# install additional Python packages
+RUN pip install stable-baselines3 wandb
+
+# copy your project code
+COPY . /workspace
+WORKDIR /workspace
+
+CMD ["python", "train.py"]
+```
+
+Build and run:
+
+```bash
+docker build -t my-maniskill-project .
+docker run --rm -it --gpus all --pid host my-maniskill-project
+```
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="Vulkan: No devices found">
+    Ensure the NVIDIA Container Toolkit is installed and the container is started with `--gpus all`. Confirm the host driver version matches or exceeds the Vulkan API version in `nvidia_icd.json` (1.2.155).
+
+    ```bash
+    # inside the container
+    vulkaninfo --summary
+    ```
+  </Accordion>
+  <Accordion title="PhysX GPU: cannot enable GPU">
+    The PhysX GPU binary is pre-downloaded in `maniskill/base`. If you build a custom image and the binary is missing, run:
+
+    ```bash
+    python -c "import sapien.physx as physx; physx.enable_gpu()"
+    ```
+
+    inside the container to trigger the download.
+  </Accordion>
+  <Accordion title="Permission denied running Docker">
+    Complete the Linux post-install step to add your user to the `docker` group:
+
+    ```bash
+    sudo usermod -aG docker $USER
+    newgrp docker
+    ```
+  </Accordion>
+  <Accordion title="CUDA out of memory during GPU simulation">
+    Reduce `num_envs` when constructing the environment, or use `--gpus device=0` to isolate the container to a single GPU if multiple are available and only one has sufficient VRAM.
+  </Accordion>
+</AccordionGroup>

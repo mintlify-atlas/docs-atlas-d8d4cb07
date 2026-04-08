@@ -1,0 +1,253 @@
+---
+title: 'Single-arm manipulators'
+description: 'Fixed-base single-arm robots in ManiSkill: Panda, xArm, WidowX, UR-10e, SO-100, and Koch v1.1. Includes robot_uid strings, DOF counts, and available controllers.'
+keywords: ['panda', 'xarm', 'widowx', 'ur10e', 'so100', 'koch', 'manipulator', 'robot_uids']
+---
+
+# Single-arm manipulators
+
+Single-arm manipulators are fixed-base robots with one articulated arm and (usually) a parallel-jaw gripper. They are the most widely used robot class in ManiSkill tasks.
+
+```python
+import gymnasium as gym
+import mani_skill.envs
+
+env = gym.make("PickCube-v1", robot_uids="panda")
+obs, _ = env.reset()
+```
+
+<Tip>
+Most single-arm robots share a common set of controllers. The default controller is `pd_joint_delta_pos` unless overridden. Pass `control_mode` to `gym.make` to select a different one.
+</Tip>
+
+---
+
+## Franka Emika Panda
+
+The Panda is the primary robot used across ManiSkill tasks and has the most thoroughly validated dynamics. Three variants are available.
+
+<Tabs>
+  <Tab title="panda">
+
+**UID:** `panda`  
+**DOF:** 9 (7 arm joints + 2 finger joints)  
+**Quality:** A  
+**Source:** [`panda.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/panda/panda.py)
+
+The standard Franka Emika Panda with a parallel-jaw gripper. This is the default robot for the majority of built-in manipulation tasks.
+
+**Controllers:** `pd_joint_delta_pos`, `pd_joint_pos`, `pd_ee_delta_pos`, `pd_ee_delta_pose`, `pd_ee_pose`, `pd_joint_target_delta_pos`, `pd_ee_target_delta_pos`, `pd_ee_target_delta_pose`, `pd_joint_vel`, `pd_joint_pos_vel`, `pd_joint_delta_pos_vel`
+
+```python
+env = gym.make("PickCube-v1", robot_uids="panda")
+env = gym.make("PickCube-v1", robot_uids="panda", control_mode="pd_ee_delta_pose")
+```
+
+  </Tab>
+  <Tab title="panda_wristcam">
+
+**UID:** `panda_wristcam`  
+**DOF:** 9  
+**Quality:** A  
+**Source:** [`panda_wristcam.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/panda/panda_wristcam.py)
+
+Identical to `panda` with an Intel RealSense camera attached to the gripper link. Includes a `hand_camera` sensor config (128×128, FOV π/2).
+
+**Controllers:** Same as `panda`
+
+```python
+env = gym.make("PickCube-v1", robot_uids="panda_wristcam")
+```
+
+  </Tab>
+  <Tab title="panda_stick">
+
+**UID:** `panda_stick`  
+**DOF:** 7 (arm only, no gripper)  
+**Quality:** A  
+**Source:** [`panda_stick.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/panda/panda_stick.py)
+
+The Panda arm with a rigid stick end-effector instead of a gripper. Suitable for pushing or non-grasping tasks.
+
+**Controllers:** `pd_joint_delta_pos`, `pd_joint_pos`, `pd_ee_delta_pos`, `pd_ee_delta_pose`, `pd_ee_delta_pose_align`, `pd_ee_pose`, `pd_joint_target_delta_pos`, `pd_ee_target_delta_pos`, `pd_ee_target_delta_pose`, `pd_joint_vel`, `pd_joint_pos_vel`, `pd_joint_delta_pos_vel`
+
+```python
+env = gym.make("PushCube-v1", robot_uids="panda_stick")
+```
+
+  </Tab>
+</Tabs>
+
+---
+
+## UFACTORY xArm
+
+The xArm series provides higher-payload alternatives to the Panda with Robotiq grippers or no gripper.
+
+<Tabs>
+  <Tab title="xarm6_robotiq">
+
+**UID:** `xarm6_robotiq`  
+**DOF:** 12 (6 arm + 6 Robotiq 2F-85 gripper joints)  
+**Quality:** A  
+**Source:** [`xarm6_robotiq.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/xarm6/xarm6_robotiq.py)
+
+The xArm6 6-DOF arm paired with a Robotiq 2F-85 parallel-jaw gripper. Uses a mimic controller for the gripper fingers and a passive controller for the remaining kinematic closure joints.
+
+**Controllers:** `pd_joint_delta_pos`, `pd_joint_pos`, `pd_ee_delta_pos`, `pd_ee_delta_pose`, `pd_ee_pose`, `pd_joint_target_delta_pos`, `pd_ee_target_delta_pos`, `pd_ee_target_delta_pose`, `pd_joint_vel`, `pd_joint_pos_vel`, `pd_joint_delta_pos_vel`
+
+```python
+env = gym.make("PickCube-v1", robot_uids="xarm6_robotiq")
+```
+
+  </Tab>
+  <Tab title="xarm6_robotiq_wristcam">
+
+**UID:** `xarm6_robotiq_wristcam`  
+**DOF:** 12  
+**Quality:** A  
+**Source:** [`xarm6_robotiq.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/xarm6/xarm6_robotiq.py)
+
+The `xarm6_robotiq` variant with a `hand_camera` sensor (128×128, FOV π/2) mounted on the camera link.
+
+**Controllers:** Same as `xarm6_robotiq`
+
+  </Tab>
+  <Tab title="xarm6_nogripper">
+
+**UID:** `xarm6_nogripper`  
+**DOF:** 6  
+**Quality:** A  
+**Source:** [`xarm6_nogripper.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/xarm6/xarm6_nogripper.py)
+
+The xArm6 without any end-effector. Useful as a base for custom tool attachment or pure arm-motion tasks.
+
+**Controllers:** `pd_joint_pos`, `pd_joint_delta_pos`, `pd_joint_target_delta_pos`, `pd_ee_delta_pos`, `pd_ee_delta_pose`, `pd_ee_pose`, `pd_ee_target_delta_pos`, `pd_ee_target_delta_pose`, `pd_joint_vel`, `pd_joint_pos_vel`, `pd_joint_delta_pos_vel`
+
+  </Tab>
+  <Tab title="xarm6_nogripper_wristcam">
+
+**UID:** `xarm6_nogripper_wristcam`  
+**DOF:** 6  
+**Quality:** A  
+**Source:** [`xarm6_nogripper.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/xarm6/xarm6_nogripper.py)
+
+The `xarm6_nogripper` variant with a wrist camera attached.
+
+**Controllers:** Same as `xarm6_nogripper`
+
+  </Tab>
+  <Tab title="xarm7_ability">
+
+**UID:** `xarm7_ability`  
+**DOF:** 17 (7 arm + 10 Ability dexterous hand joints)  
+**Quality:** A  
+**Source:** [`xarm7_ability.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/xarm/xarm7_ability.py)
+
+The xArm7 7-DOF arm paired with a 5-finger Ability dexterous hand. The hand provides 10 controllable DOF (thumb, index, middle, ring, pinky — each with 2 joints).
+
+**Controllers:** `pd_joint_delta_pos`, `pd_joint_pos`, `pd_ee_delta_pose`, `pd_ee_target_delta_pose`
+
+  </Tab>
+</Tabs>
+
+---
+
+## Trossen Robotics WidowX 250S
+
+**UID:** `widowx250s`  
+**DOF:** 8 (6 arm + 2 finger joints)  
+**Quality:** B  
+**Source:** [`widowx.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/widowx/widowx.py)
+
+The WidowX 250S is a low-cost 6-DOF arm from Trossen Robotics. It is commonly used in real-to-sim transfer research. Arm joints: `waist`, `shoulder`, `elbow`, `forearm_roll`, `wrist_angle`, `wrist_rotate`. Gripper joints: `left_finger`, `right_finger`.
+
+**Controllers:** `pd_joint_pos`, `pd_joint_delta_pos` (uses base class defaults)
+
+```python
+env = gym.make("PickCube-v1", robot_uids="widowx250s")
+```
+
+---
+
+## Universal Robots UR10e
+
+**UID:** `ur_10e`  
+**DOF:** 6  
+**Quality:** B  
+**Source:** [`ur_10e.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/ur_e/ur_10e.py)
+
+The UR10e is a collaborative 6-DOF robot from Universal Robots. The ManiSkill model is loaded from a MuJoCo MJCF file (`ur10e.xml`). No gripper is attached by default.
+
+**Controllers:** `pd_joint_pos`, `pd_joint_delta_pos`
+
+```python
+env = gym.make("SomeTask-v1", robot_uids="ur_10e")
+```
+
+---
+
+## Standard Open Arm 100 (SO-100)
+
+**UID:** `so100`  
+**DOF:** 6 (5 arm joints + 1 gripper joint)  
+**Quality:** A  
+**Source:** [`so_100.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/so100/so_100.py)
+
+The SO-100 is an open-source, low-cost 5-DOF arm with a single-joint parallel-jaw gripper. Arm joints: `shoulder_pan`, `shoulder_lift`, `elbow_flex`, `wrist_flex`, `wrist_roll`. Gripper joint: `gripper`.
+
+<Note>
+The delta action bounds are intentionally small (`±0.05` for arm, `±0.2` for gripper) to prevent hardware damage when deployed on the real robot.
+</Note>
+
+**Controllers:** `pd_joint_delta_pos`, `pd_joint_pos`, `pd_joint_target_delta_pos`
+
+```python
+env = gym.make("PickCube-v1", robot_uids="so100")
+```
+
+---
+
+## Koch v1.1
+
+**UID:** `koch-v1.1`  
+**DOF:** 6 (5 arm joints + 1 gripper joint)  
+**Quality:** A  
+**Source:** [`koch.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/koch/koch.py)
+
+The Koch v1.1 is a low-cost, 3D-printable follower arm from the LeRobot/Koch project. The robot supports customizable chassis and motor colors via the `set_colors` method.
+
+**Controllers:** `pd_joint_delta_pos`, `pd_joint_pos`, `pd_joint_target_delta_pos`
+
+```python
+env = gym.make("PickCube-v1", robot_uids="koch-v1.1")
+```
+
+---
+
+## Floating grippers
+
+Two isolated gripper models are available for tasks that do not need a full arm:
+
+| Robot | `robot_uid` | Notes |
+|-------|------------|-------|
+| Floating Panda gripper | `floating_panda_gripper` | Panda parallel-jaw gripper, no arm | 
+| Floating Robotiq 2F-85 | `floating_robotiq_2f_85_gripper` | Robotiq gripper only — quality C |
+
+---
+
+## Controller reference
+
+All PD-based controllers follow the naming scheme `pd_<space>_<action_type>`:
+
+| Controller | Action space | Notes |
+|------------|-------------|-------|
+| `pd_joint_pos` | Absolute joint positions | Raw joint angles, no normalization |
+| `pd_joint_delta_pos` | Relative joint position change | Normalized; most common default |
+| `pd_joint_target_delta_pos` | Delta relative to last target | Accumulates targets |
+| `pd_ee_delta_pos` | Cartesian EE translation delta | 3-DOF position only |
+| `pd_ee_delta_pose` | Cartesian EE pose delta | 6-DOF position + rotation |
+| `pd_ee_pose` | Absolute Cartesian EE pose | Direct IK target |
+| `pd_joint_vel` | Joint velocities | Use with caution |
+| `pd_joint_pos_vel` | Joint positions and velocities | Combined PD |
+| `pd_joint_delta_pos_vel` | Delta positions and velocities | Combined PD |

@@ -1,0 +1,426 @@
+---
+title: 'Adding custom robots'
+description: 'Implement a custom robot embodiment by subclassing BaseAgent, defining controllers, and registering it for use in any task.'
+keywords: ['custom robot', 'BaseAgent', 'URDF', 'MJCF', 'controller', 'register_agent', 'camera mount', 'keyframe']
+---
+
+ManiSkill separates the robot definition from the task definition. A robot (called an **agent** internally) is a Python class that wraps an articulation, declares how to load it, which joints to control, how to control them, and which sensors are mounted on it. Once registered, any task can use the robot by name.
+
+This tutorial walks through implementing the Panda robot as a worked example.
+
+<Steps>
+
+<Step title="Create the robot class">
+
+Inherit `BaseAgent`, set a `uid` string, and register the class with `@register_agent()`. The uid is what you pass to `robot_uids` when creating an environment.
+
+```python my_panda.py
+import sapien
+import numpy as np
+from copy import deepcopy
+from mani_skill.agents.base_agent import BaseAgent, Keyframe
+from mani_skill.agents.controllers import *
+from mani_skill.agents.registration import register_agent
+
+@register_agent()
+class MyPanda(BaseAgent):
+    uid = "my_panda"
+```
+
+Once registered, use the robot in any environment:
+
+```python
+import gymnasium as gym
+import mani_skill.envs
+import my_panda  # importing the module triggers registration
+
+env = gym.make("EmptyEnv-v1", robot_uids="my_panda")
+```
+
+</Step>
+
+<Step title="Specify the robot definition file">
+
+Point `urdf_path` (or `mjcf_path`) at your robot description file. ManiSkill handles the rest of the loading automatically.
+
+<Tabs>
+<Tab title="URDF">
+
+```python
+class MyPanda(BaseAgent):
+    uid = "my_panda"
+    urdf_path = "path/to/your/robot.urdf"
+```
+
+</Tab>
+<Tab title="MJCF">
+
+```python
+class MyPanda(BaseAgent):
+    uid = "my_panda"
+    mjcf_path = "path/to/your/robot.xml"
+```
+
+Not all MJCF features are supported. See [MJCF limitations](#mjcf-limitations) below.
+
+</Tab>
+</Tabs>
+
+Additional loading options:
+
+```python
+class MyPanda(BaseAgent):
+    uid = "my_panda"
+    urdf_path = "path/to/robot.urdf"
+
+    # For free-base robots (quadrupeds, humanoids):
+    fix_root_link = False  # default is True
+
+    # If collision meshes contain multiple convex hulls:
+    load_multiple_collisions = True
+
+    # Not recommended — simplify collision meshes instead:
+    disable_self_collisions = False
+```
+
+Test the loaded robot with the built-in demo script:
+
+```bash
+# Create test.py
+python test.py -r "my_panda"
+python test.py -r "my_panda" -b "gpu"   # verify on GPU simulation
+```
+
+```python test.py
+import my_panda
+import mani_skill.examples.demo_robot as demo_robot_script
+demo_robot_script.main()
+```
+
+</Step>
+
+<Step title="Define keyframes">
+
+Keyframes are named snapshots of robot pose and joint configuration. They are useful for testing and for initializing the robot to a known sensible state.
+
+```python
+class MyPanda(BaseAgent):
+    uid = "my_panda"
+    urdf_path = "path/to/robot.urdf"
+
+    keyframes = dict(
+        rest=Keyframe(
+            qpos=np.array([
+                0.0, np.pi / 8, 0,
+                -np.pi * 5 / 8, 0,
+                np.pi * 3 / 4, np.pi / 4,
+                0.04, 0.04,  # gripper fingers
+            ]),
+            pose=sapien.Pose(),
+        )
+    )
+```
+
+For robots with a floating base (e.g. a quadruped) raise the `z` position so the robot starts above the ground:
+
+```python
+keyframes = dict(
+    standing=Keyframe(
+        pose=sapien.Pose(p=[0, 0, 0.545]),
+        qpos=np.array([
+            0.03, -0.03, 0.03, -0.03,
+            0.4, 0.4, -0.4, -0.4,
+            -0.8, -0.8, 0.8, 0.8,
+        ]),
+    )
+)
+```
+
+Test a specific keyframe:
+
+```bash
+python test.py -r "my_panda" -k "rest"
+```
+
+</Step>
+
+<Step title="Configure controllers">
+
+Controllers map policy actions to joint targets. You must cover every **active joint** (all non-fixed joints in the URDF). Inspect the active joints:
+
+```python
+import sapien
+from mani_skill.envs.scene import ManiSkillScene
+from mani_skill.utils.building import URDFLoader
+
+loader = URDFLoader()
+loader.set_scene(ManiSkillScene())
+robot = loader.load("path/to/robot.urdf")
+print(list(robot.active_joints_map.keys()))
+# For Panda: ['panda_joint1', ..., 'panda_joint7', 'panda_finger_joint1', 'panda_finger_joint2']
+```
+
+Implement `_controller_configs` to return a dict of named control modes:
+
+```python
+from copy import deepcopy
+from mani_skill.agents.controllers import (
+    PDJointPosControllerConfig,
+    PDJointPosMimicControllerConfig,
+)
+from mani_skill.utils.structs.types import deepcopy_dict
+
+class MyPanda(BaseAgent):
+    uid = "my_panda"
+    urdf_path = "path/to/robot.urdf"
+
+    arm_joint_names = [
+        "panda_joint1", "panda_joint2", "panda_joint3",
+        "panda_joint4", "panda_joint5", "panda_joint6", "panda_joint7",
+    ]
+    gripper_joint_names = [
+        "panda_finger_joint1", "panda_finger_joint2",
+    ]
+
+    arm_stiffness = 1e3
+    arm_damping = 1e2
+    arm_force_limit = 100
+    gripper_stiffness = 1e3
+    gripper_damping = 1e2
+    gripper_force_limit = 100
+
+    @property
+    def _controller_configs(self):
+        arm_pd_joint_pos = PDJointPosControllerConfig(
+            self.arm_joint_names,
+            lower=None, upper=None,
+            stiffness=self.arm_stiffness,
+            damping=self.arm_damping,
+            force_limit=self.arm_force_limit,
+            normalize_action=False,
+        )
+        arm_pd_joint_delta_pos = PDJointPosControllerConfig(
+            self.arm_joint_names,
+            lower=-0.1, upper=0.1,
+            stiffness=self.arm_stiffness,
+            damping=self.arm_damping,
+            force_limit=self.arm_force_limit,
+            use_delta=True,
+        )
+        gripper_pd_joint_pos = PDJointPosMimicControllerConfig(
+            self.gripper_joint_names,
+            lower=-0.01,  # slightly below 0 to apply closing force on thin objects
+            upper=0.04,
+            stiffness=self.gripper_stiffness,
+            damping=self.gripper_damping,
+            force_limit=self.gripper_force_limit,
+        )
+
+        return deepcopy_dict(dict(
+            pd_joint_delta_pos=dict(
+                arm=arm_pd_joint_delta_pos,
+                gripper=gripper_pd_joint_pos,
+            ),
+            pd_joint_pos=dict(
+                arm=arm_pd_joint_pos,
+                gripper=gripper_pd_joint_pos,
+            ),
+        ))
+```
+
+Each top-level key in the returned dict is a control mode selectable via `gym.make(..., control_mode="pd_joint_delta_pos")`. Each value is a sub-dict mapping sub-group names to controller configs.
+
+<Note>
+By default ManiSkill compensates for gravity (passive forces) on every joint. For robots with a floating base (quadrupeds, humanoids) this is wrong — disable it:
+</Note>
+
+```python
+return deepcopy_dict(dict(
+    pd_joint_delta_pos=dict(
+        arm=arm_pd_joint_delta_pos,
+        gripper=gripper_pd_joint_pos,
+        balance_passive_force=False,  # disable gravity compensation
+    ),
+))
+```
+
+Test controller stability:
+
+```bash
+# Random actions
+python test.py -r "my_panda" -c "pd_joint_delta_pos" --random-actions
+
+# Drive to keyframe with joint position control
+python test.py -r "my_panda" -c "pd_joint_pos" --keyframe-actions
+```
+
+</Step>
+
+<Step title="Mount cameras on the robot">
+
+Define `_sensor_configs` to attach cameras to specific links. The `pose` argument becomes the local pose relative to the mount link.
+
+```python
+import numpy as np
+import sapien
+from mani_skill.sensors.camera import CameraConfig
+
+class MyPanda(BaseAgent):
+    uid = "my_panda"
+    # ... urdf_path, keyframes, _controller_configs ...
+
+    @property
+    def _sensor_configs(self):
+        return [
+            CameraConfig(
+                uid="hand_camera",
+                pose=sapien.Pose(p=[0, 0, 0], q=[1, 0, 0, 0]),
+                width=128,
+                height=128,
+                fov=np.pi / 2,
+                near=0.01,
+                far=100,
+                mount=self.robot.links_map["camera_link"],
+            )
+        ]
+```
+
+`self.robot.links_map` is a dict from link name to `Link` object. The camera follows the link as the robot moves — no additional code is needed.
+
+To visualize the camera feed in the GUI, run the demo script and switch to the camera view in the control panel.
+
+</Step>
+
+<Step title="Set link materials">
+
+Physical materials control friction. The default static and dynamic friction is 0.3, which is too low for gripping objects. Override for specific links using `urdf_config`:
+
+```python
+class MyPanda(BaseAgent):
+    uid = "my_panda"
+    urdf_path = "path/to/robot.urdf"
+
+    urdf_config = dict(
+        _materials=dict(
+            gripper=dict(
+                static_friction=2.0,
+                dynamic_friction=2.0,
+                restitution=0.0,
+            )
+        ),
+        link=dict(
+            panda_leftfinger=dict(
+                material="gripper",
+                patch_radius=0.1,
+                min_patch_radius=0.1,
+            ),
+            panda_rightfinger=dict(
+                material="gripper",
+                patch_radius=0.1,
+                min_patch_radius=0.1,
+            ),
+        ),
+    )
+```
+
+A friction of `2.0` is sufficient for reliable grasping of most objects and is the recommended starting value.
+
+</Step>
+
+</Steps>
+
+## Mobile base robots
+
+Robots like Fetch use a "fake" mobile base implemented as additional prismatic (translation) and revolute (rotation) joints prepended to the URDF. This sidesteps having to simulate wheel physics.
+
+After modifying the URDF, add a `PDBaseVelControllerConfig` sub-controller:
+
+```python
+from mani_skill.agents.controllers import PDBaseVelControllerConfig
+
+class Fetch(BaseAgent):
+    @property
+    def _controller_configs(self):
+        base_pd_joint_vel = PDBaseVelControllerConfig(
+            self.base_joint_names,
+            lower=[-0.5, -0.5, -3.14],
+            upper=[ 0.5,  0.5,  3.14],
+            damping=1000,
+            force_limit=500,
+        )
+        return deepcopy_dict(dict(
+            pd_joint_delta_pos=dict(
+                arm=arm_pd_joint_delta_pos,
+                gripper=gripper_pd_joint_pos,
+                base=base_pd_joint_vel,
+            ),
+        ))
+```
+
+Also disable collisions between wheels and the floor to avoid slowdowns — the robot hovers slightly anyway:
+
+```python
+def _after_init(self):
+    self.l_wheel_link = self.robot.links_map["l_wheel_link"]
+    self.r_wheel_link = self.robot.links_map["r_wheel_link"]
+    for link in [self.l_wheel_link, self.r_wheel_link]:
+        link.set_collision_group_bit(group=2, bit_idx=30, bit=1)
+```
+
+In the task code that builds the floor:
+
+```python
+def _load_scene(self, options: dict):
+    # ...
+    self.ground.set_collision_group_bit(group=2, bit_idx=30, bit=1)
+```
+
+Objects sharing the same bit in collision group 2 will not collide with each other. There are 32 available bit indices (0–31).
+
+## Simulation speed tips
+
+### Simplified collision meshes
+
+Contact resolution is the main cost of GPU simulation. Two ways to reduce it:
+
+1. **Use primitives** — replace complex mesh collisions with boxes, capsules, and spheres where the shape difference is acceptable.
+2. **Leave gaps** — collision checking only activates when two shapes are within `contact_offset` (default `0.02 m`) of each other. Leaving gaps larger than this between links means those pairs are never checked.
+
+### Tuned solver iterations
+
+Reduce `solver_position_iterations` in `_default_sim_config` for locomotion tasks:
+
+```python
+from mani_skill.utils.structs.types import SimConfig, SceneConfig
+
+@property
+def _default_sim_config(self):
+    return SimConfig(
+        scene_config=SceneConfig(solver_position_iterations=4)
+    )
+```
+
+Use `≥15` for manipulation tasks where contact accuracy matters.
+
+## MJCF limitations
+
+The MJCF loader does not currently support:
+
+- Procedural texture generation
+- Motor and solver configuration import
+- `contype` / `conaffinity` attributes (all non-zero contype shapes are always added)
+- Group-based visibility (groups 0 and 2 are always visible)
+
+## FAQ
+
+**The robot renders with wrong colors or missing materials.**  
+Check that all `<material>` tags in the URDF have unique names and correct syntax.
+
+**The robot sinks through the floor.**  
+The root link starts at the origin. Define a keyframe with a non-zero `z` position in `pose`.
+
+**Collision shapes look like a convex hull of the visual mesh.**  
+Set `load_multiple_collisions = True` in your agent class if your collision mesh files contain multiple convex parts. If the mesh is a single `.stl`, convert it to `.glb` or decompose it with a tool like COACD.
+
+**Objects slip out of the gripper.**  
+Increase the friction values for the finger links in `urdf_config`. Start with `static_friction=2.0, dynamic_friction=2.0`.

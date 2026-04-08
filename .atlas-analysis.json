@@ -1,0 +1,117 @@
+{
+  "projectType": "ai-ml",
+  "projectName": "ManiSkill",
+  "projectDescription": "A GPU-parallelized robotics simulation and benchmark framework for training and evaluating generalizable manipulation skills using reinforcement learning and imitation learning.",
+  "theme": "palm",
+  "primaryColor": "#8c8c8c",
+  "lightColor": "#1c1c1c",
+  "darkColor": "#d3d3d3",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "getting-started/introduction",
+              "getting-started/installation",
+              "getting-started/quickstart"
+            ]
+          },
+          {
+            "group": "Concepts",
+            "pages": [
+              "concepts/gpu-simulation",
+              "concepts/observation",
+              "concepts/controllers",
+              "concepts/sensors"
+            ]
+          },
+          {
+            "group": "Building Tasks",
+            "pages": [
+              "tutorials/custom-tasks",
+              "tutorials/loading-objects",
+              "tutorials/custom-robots",
+              "tutorials/domain-randomization"
+            ]
+          },
+          {
+            "group": "Learning & Training",
+            "pages": [
+              "learning/reinforcement-learning",
+              "learning/imitation-learning",
+              "learning/data-collection",
+              "learning/datasets"
+            ]
+          },
+          {
+            "group": "Deployment",
+            "pages": [
+              "deployment/sim2real",
+              "deployment/real2sim",
+              "deployment/docker"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Reference",
+        "groups": [
+          {
+            "group": "Tasks",
+            "pages": [
+              "reference/tasks/overview",
+              "reference/tasks/tabletop",
+              "reference/tasks/dexterous",
+              "reference/tasks/mobile-manipulation",
+              "reference/tasks/humanoid"
+            ]
+          },
+          {
+            "group": "Robots",
+            "pages": [
+              "reference/robots/overview",
+              "reference/robots/single-arm",
+              "reference/robots/mobile",
+              "reference/robots/humanoid"
+            ]
+          },
+          {
+            "group": "API",
+            "pages": [
+              "reference/api/base-env",
+              "reference/api/wrappers",
+              "reference/api/sensors"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "GPU-parallelized physics simulation achieving 200,000+ FPS for state-based tasks",
+    "GPU-parallelized visual data collection at 30,000+ FPS with RGBD and segmentation",
+    "Gymnasium-compatible interface for drop-in use with RL and IL workflows",
+    "Heterogeneous parallel simulation with different scenes per environment",
+    "Wide robot embodiment support: single-arm, mobile, humanoid, dexterous hands",
+    "Built-in baselines for PPO, SAC, Diffusion Policy, and VLA models",
+    "Sim2real and real2sim support for real-world policy deployment and evaluation",
+    "Ray-tracing rendering for photorealistic visual observations",
+    "Comprehensive task library covering tabletop, drawing, dexterous, and mobile manipulation"
+  ],
+  "publicApiSurface": [
+    "gym.make(env_id, num_envs, obs_mode, control_mode, render_mode)",
+    "mani_skill.envs.BaseEnv",
+    "mani_skill.agents.BaseAgent",
+    "mani_skill.agents.controllers",
+    "mani_skill.envs.scene.ManiSkillScene",
+    "mani_skill.utils.wrappers.gymnasium.CPUGymWrapper",
+    "mani_skill.utils.wrappers.record.RecordEpisode",
+    "mani_skill.sensors.camera.CameraConfig",
+    "mani_skill.utils.download_asset",
+    "python -m mani_skill.examples.demo_random_action",
+    "python -m mani_skill.examples.benchmarking.gpu_sim"
+  ]
+}

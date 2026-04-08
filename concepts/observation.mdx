@@ -1,0 +1,193 @@
+---
+title: 'Observation'
+description: 'All observation modes in ManiSkill: state, sensor data, RGB, depth, segmentation, and point cloud.'
+keywords: ['observation', 'obs_mode', 'rgb', 'depth', 'segmentation', 'pointcloud', 'state', 'sensor_data']
+---
+
+The observation mode (`obs_mode`) defines what data the environment returns from `env.reset()` and `env.step()`. Pass it when creating an environment:
+
+```python
+import gymnasium as gym
+import mani_skill.envs
+
+env = gym.make("PickCube-v1", obs_mode="rgbd")
+```
+
+All returned observations are batched torch tensors with a leading `num_envs` dimension. Shapes listed below are the **per-environment (unbatched)** shapes.
+
+## Available observation modes
+
+<Tabs>
+  <Tab title="state_dict">
+    A nested dictionary of privileged simulation state. Useful for oracle policies and debugging. Not supported for soft-body tasks.
+
+    ```
+    obs["agent"]["qpos"]        # [nq]        — joint positions
+    obs["agent"]["qvel"]        # [nq]        — joint velocities
+    obs["agent"]["controller"]  # dict        — controller internal state
+    obs["extra"]                # dict        — task-specific info (goal position, etc.)
+    ```
+
+    `nq` is the number of controllable degrees of freedom.
+
+    ```python
+    env = gym.make("PickCube-v1", obs_mode="state_dict")
+    obs, _ = env.reset()
+    print(obs["agent"]["qpos"].shape)   # (num_envs, nq)
+    ```
+  </Tab>
+  <Tab title="state">
+    A flat version of `state_dict`. The observation space is `gym.spaces.Box`. All dictionary entries are concatenated into a single 1-D vector per environment.
+
+    ```python
+    env = gym.make("PickCube-v1", obs_mode="state")
+    obs, _ = env.reset()
+    print(obs.shape)  # (num_envs, D) where D is total state dimension
+    ```
+  </Tab>
+  <Tab title="sensor_data">
+    Raw sensor output plus the same `agent` and `extra` fields as `state_dict`. At the moment the only sensor type is Camera.
+
+    Data is organized under two top-level keys:
+
+    **`sensor_data`** — captured image data for each sensor:
+
+    | Field | Shape | dtype | Description |
+    |---|---|---|---|
+    | `Color` | `[H, W, 4]` | `torch.uint8` | RGBA values (0–255) |
+    | `PositionSegmentation` | `[H, W, 4]` | `torch.int16` | XYZ in millimeters (OpenGL convention) + segmentation ID |
+
+    **`sensor_param`** — camera intrinsics/extrinsics for each sensor:
+
+    | Field | Shape | Description |
+    |---|---|---|
+    | `cam2world_gl` | `[4, 4]` | Camera-to-world transform (OpenGL convention) |
+    | `extrinsic_cv` | `[4, 4]` | Camera extrinsic matrix (OpenCV convention) |
+    | `intrinsic_cv` | `[3, 3]` | Camera intrinsic matrix (OpenCV convention) |
+
+    ```python
+    env = gym.make("PickCube-v1", obs_mode="sensor_data")
+    obs, _ = env.reset()
+    color = obs["sensor_data"]["base_camera"]["Color"]   # (num_envs, H, W, 4)
+    ```
+
+    The data format above corresponds to the default `minimal` shader. See the [sensors](/concepts/sensors) page for how shaders affect available data.
+  </Tab>
+  <Tab title="rgb / depth / segmentation">
+    Post-processed visual observations. Any combination of `rgb`, `depth`, and `segmentation` can be requested by joining them with `+`. The shorthand `rgbd` is equivalent to `rgb+depth`.
+
+    Supported combinations: `rgb`, `depth`, `segmentation`, `rgbd`, `rgb+depth`, `rgb+depth+segmentation`, `rgb+segmentation`, `depth+segmentation`.
+
+    Per-camera data shape and dtype for each texture:
+
+    | Texture | Shape | dtype | Notes |
+    |---|---|---|---|
+    | `rgb` | `[H, W, 3]` | `torch.uint8` | Red, Green, Blue (0–255) |
+    | `depth` | `[H, W, 1]` | `torch.int16` | Depth in millimeters. `0` = invalid pixel (beyond camera far plane) |
+    | `segmentation` | `[H, W, 1]` | `torch.int16` | Integer ID per pixel — see [Segmentation IDs](#segmentation-ids) |
+
+    Data is **not** normalized to `[0, 1]` or `[-1, 1]`. Normalize before training.
+
+    ```python
+    env = gym.make("PickCube-v1", obs_mode="rgb+depth+segmentation")
+    obs, _ = env.reset()
+
+    rgb   = obs["sensor_data"]["base_camera"]["rgb"]          # (num_envs, H, W, 3)
+    depth = obs["sensor_data"]["base_camera"]["depth"]        # (num_envs, H, W, 1)
+    seg   = obs["sensor_data"]["base_camera"]["segmentation"] # (num_envs, H, W, 1)
+
+    # Normalize for training
+    rgb_normalized = rgb.float() / 255.0
+    depth_m = depth.float() / 1000.0  # millimeters -> meters
+    ```
+
+    These modes share the same structure as `sensor_data` (with `agent`, `extra`, `sensor_data`, `sensor_param`) but replace the raw `Color`/`PositionSegmentation` buffers with the processed per-texture fields above.
+  </Tab>
+  <Tab title="pointcloud">
+    Fused point cloud from all cameras. The raw per-camera images are removed and a single `pointcloud` key is added.
+
+    | Field | Shape | dtype | Description |
+    |---|---|---|---|
+    | `xyzw` | `[N, 4]` | `torch.float32` | World-frame homogeneous points. `w=1` for valid points, `w=0` for points beyond the camera far plane |
+    | `rgb` | `[N, 3]` | `torch.uint8` | Color for each point (0–255) |
+    | `segmentation` | `[N, 1]` | `torch.int16` | Segmentation ID per point |
+
+    `N` is the total number of points fused from all cameras (`H × W × num_cameras`).
+
+    ```python
+    env = gym.make("PickCube-v1", obs_mode="pointcloud")
+    obs, _ = env.reset()
+
+    xyzw = obs["pointcloud"]["xyzw"]        # (num_envs, N, 4)
+    rgb  = obs["pointcloud"]["rgb"]         # (num_envs, N, 3)
+    seg  = obs["pointcloud"]["segmentation"] # (num_envs, N, 1)
+
+    # Filter out invalid points
+    valid = xyzw[..., 3] == 1
+    ```
+
+    Visualize a point cloud quickly:
+
+    ```bash
+    python -m mani_skill.examples.demo_vis_pcd -e "PushCube-v1"
+    ```
+  </Tab>
+</Tabs>
+
+## Combining modalities
+
+Observation modes can be combined with `+` to merge privileged state with visual data:
+
+```python
+# State dict + RGB images
+env = gym.make("PickCube-v1", obs_mode="state_dict+rgb")
+
+# State dict + RGBD
+env = gym.make("PickCube-v1", obs_mode="state_dict+rgbd")
+```
+
+The combined observation dictionary contains all fields from both modes.
+
+## Segmentation IDs
+
+Every object loaded into the scene is automatically assigned a unique integer segmentation ID (stored in `sapien.Entity.per_scene_id`). ID `0` is reserved for the distant background.
+
+To inspect which IDs correspond to which actors or links:
+
+```python
+import gymnasium as gym
+import mani_skill.envs
+from mani_skill.utils.structs import Actor, Link
+
+env = gym.make("PushCube-v1", obs_mode="rgbd")
+
+for obj_id, obj in sorted(env.unwrapped.segmentation_id_map.items()):
+    if isinstance(obj, Actor):
+        print(f"{obj_id}: Actor — {obj.name}")
+    elif isinstance(obj, Link):
+        print(f"{obj_id}: Link  — {obj.name}")
+```
+
+Visualize segmentation masks:
+
+```bash
+# Show all segmentation labels
+python -m mani_skill.examples.demo_vis_segmentation -e "PushCube-v1"
+
+# Mask everything except a named object
+python -m mani_skill.examples.demo_vis_segmentation -e "PushCube-v1" --id cube
+```
+
+## Mode reference
+
+| Mode | Observation space | Contains visual data | Privileged state |
+|---|---|---|---|
+| `state` | `Box` | No | Yes (flat) |
+| `state_dict` | `Dict` | No | Yes (nested) |
+| `sensor_data` | `Dict` | Raw buffers | Yes |
+| `rgb` | `Dict` | RGB | Yes |
+| `depth` | `Dict` | Depth | Yes |
+| `segmentation` | `Dict` | Segmentation | Yes |
+| `rgbd` / `rgb+depth` | `Dict` | RGB + Depth | Yes |
+| `rgb+depth+segmentation` | `Dict` | RGB + Depth + Seg | Yes |
+| `pointcloud` | `Dict` | Fused point cloud | Yes |

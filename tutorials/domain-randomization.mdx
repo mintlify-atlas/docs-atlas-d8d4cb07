@@ -1,0 +1,353 @@
+---
+title: 'Domain randomization'
+description: 'Randomize object poses, materials, lighting, and camera parameters across parallel environments for more robust policy training.'
+keywords: ['domain randomization', 'BatchedRNG', 'reconfiguration_freq', 'lighting', 'texture', 'camera pose', 'friction', 'mass']
+---
+
+Simulation makes it cheap to vary aspects of the world that would be expensive to change in the real world. ManiSkill exposes randomization hooks at two levels:
+
+- **Reconfiguration** (`_load_scene`, `_default_sensor_configs`, `_load_lighting`) — runs once (or every `reconfiguration_freq` resets). Use this to vary geometry, materials, and camera intrinsics.
+- **Episode initialization** (`_initialize_episode`) — runs every `env.reset`. Use this to vary object poses, robot start states, and camera extrinsics.
+
+## Reproducibility with BatchedRNG
+
+When randomizing inside `_load_scene` (across parallel sub-scenes), use `self._batched_episode_rng` instead of `torch.rand` or `numpy.random`. This RNG guarantees that the same seed produces identical results regardless of how many parallel environments are running.
+
+```python
+# Good — reproducible across different num_envs
+mass = self._batched_episode_rng[i].uniform(low=0.1, high=1.0)
+
+# Avoid — not reproducible across different num_envs
+mass = torch.rand(1).item() * 0.9 + 0.1
+```
+
+`_batched_episode_rng[i]` returns the RNG for sub-scene `i`. It exposes the same interface as `numpy.random.Generator`.
+
+Inside `_initialize_episode`, `torch.rand` is safe to use because ManiSkill seeds the global PyTorch RNG before calling this function.
+
+## Camera randomization
+
+### During reconfiguration
+
+Pass batched poses to `CameraConfig` in `_default_sensor_configs`. Each element in the batch corresponds to one parallel sub-scene.
+
+```python
+import torch
+import numpy as np
+from mani_skill.envs.sapien_env import BaseEnv
+from mani_skill.envs.utils import randomization
+from mani_skill.sensors.camera import CameraConfig
+from mani_skill.utils import sapien_utils
+from mani_skill.utils.structs.pose import Pose
+
+class MyTaskEnv(BaseEnv):
+    @property
+    def _default_sensor_configs(self):
+        base_pose = sapien_utils.look_at(eye=[0.3, 0, 0.6], target=[-0.1, 0, 0.1])
+        pose = Pose.create(base_pose)
+
+        # Apply small random translation and rotation to each sub-scene's camera
+        pose = pose * Pose.create_from_pq(
+            p=torch.rand((self.num_envs, 3)) * 0.05 - 0.025,
+            q=randomization.random_quaternions(
+                n=self.num_envs,
+                device=self.device,
+                bounds=(-np.pi / 24, np.pi / 24),
+            ),
+        )
+        return [
+            CameraConfig(
+                "base_camera", pose=pose,
+                width=128, height=128,
+                fov=np.pi / 2, near=0.01, far=100,
+            )
+        ]
+```
+
+This gives every parallel environment a slightly different camera viewpoint from the moment the scene loads.
+
+### During episode resets
+
+Camera intrinsics (fov, near, far) cannot change after reconfiguration. To randomize camera extrinsics per episode, mount the camera on a kinematic actor and move the actor during `_initialize_episode`.
+
+```python
+import sapien
+from mani_skill.sensors.camera import CameraConfig
+
+class MyTaskEnv(BaseEnv):
+    def _load_scene(self, options: dict):
+        # Invisible kinematic actor — no shapes, just a pose
+        self.cam_mount = (
+            self.scene.create_actor_builder().build_kinematic("camera_mount")
+        )
+
+    @property
+    def _default_sensor_configs(self):
+        # pose is local to the mount; identity means the camera pose = mount pose
+        return [
+            CameraConfig(
+                "base_camera",
+                pose=sapien.Pose(),
+                width=128, height=128,
+                fov=np.pi / 2, near=0.01, far=100,
+                mount=self.cam_mount,
+            )
+        ]
+
+    def _initialize_episode(self, env_idx: torch.Tensor, options: dict):
+        base_pose = sapien_utils.look_at(eye=[0.3, 0, 0.6], target=[-0.1, 0, 0.1])
+        pose = Pose.create(base_pose)
+        pose = pose * Pose.create_from_pq(
+            p=torch.rand((self.num_envs, 3)) * 0.05 - 0.025,
+            q=randomization.random_quaternions(
+                n=self.num_envs,
+                device=self.device,
+                bounds=(-np.pi / 24, np.pi / 24),
+            ),
+        )
+        self.cam_mount.set_pose(pose)
+```
+
+<Note>
+Mounted cameras are slightly slower than static cameras because extrinsics cannot be cached. If per-reconfiguration randomization is sufficient, prefer the static approach.
+</Note>
+
+## Object physical and visual randomization
+
+By default all parallel instances of an actor share the same material because materials are shared for GPU memory efficiency. To randomize per-environment, build each object separately and then merge them.
+
+### Building objects separately
+
+```python
+import sapien
+from mani_skill.utils.structs import Actor
+
+class MyTaskEnv(BaseEnv):
+    def _load_scene(self, options: dict):
+        objects = []
+        for i in range(self.num_envs):
+            builder = self.scene.create_actor_builder()
+            builder.add_box_collision(half_size=[0.02] * 3)
+            builder.add_box_visual(
+                half_size=[0.02] * 3,
+                material=sapien.render.RenderMaterial(base_color=[1, 0, 0, 1]),
+            )
+            obj = builder.build(name=f"object_{i}")
+            self.remove_from_state_dict_registry(obj)
+            objects.append(obj)
+
+        self.object = Actor.merge(objects, name="object")
+        self.add_to_state_dict_registry(self.object)
+```
+
+### Randomizing physical properties
+
+Once objects are built separately, iterate `actor._objs` to modify per-environment physical properties:
+
+```python
+import numpy as np
+from sapien.physx import PhysxRigidBodyComponent
+
+def _load_scene(self, options: dict):
+    # ... build objects separately as above ...
+
+    for i, obj in enumerate(self.object._objs):
+        rigid: PhysxRigidBodyComponent = obj.find_component_by_type(
+            PhysxRigidBodyComponent
+        )
+        if rigid is not None:
+            # Randomize mass: 0.1 kg to 1 kg
+            rigid.mass = self._batched_episode_rng[i].uniform(low=0.1, high=1.0)
+
+            # Randomize friction per collision shape
+            for shape in rigid.collision_shapes:
+                shape.physical_material.dynamic_friction = (
+                    self._batched_episode_rng[i].uniform(low=0.1, high=0.3)
+                )
+                shape.physical_material.static_friction = (
+                    self._batched_episode_rng[i].uniform(low=0.1, high=0.3)
+                )
+                shape.physical_material.restitution = (
+                    self._batched_episode_rng[i].uniform(low=0.0, high=0.1)
+                )
+```
+
+### Randomizing visual properties
+
+```python
+from sapien.render import RenderBodyComponent
+
+def _load_scene(self, options: dict):
+    # ... build objects separately ...
+
+    for i, obj in enumerate(self.object._objs):
+        render: RenderBodyComponent = obj.find_component_by_type(
+            RenderBodyComponent
+        )
+        for render_shape in render.render_shapes:
+            for part in render_shape.parts:
+                # Random RGB color, full alpha
+                color = (
+                    self._batched_episode_rng[i]
+                    .uniform(low=0.0, high=1.0, size=(3,))
+                    .tolist() + [1.0]
+                )
+                part.material.set_base_color(color)
+
+                # To use texture files pass a sapien.render.RenderTexture2D object
+                part.material.set_base_color_texture(None)
+                part.material.set_normal_texture(None)
+                part.material.set_roughness_texture(None)
+                part.material.set_metallic_texture(None)
+```
+
+<Warning>
+Physical material randomization must happen inside `_load_scene`, before GPU simulation is initialized. Once initialized, many physical properties are fixed until the next reconfiguration.
+</Warning>
+
+## Robot / controller randomization
+
+Agents use the same underlying articulation API. To randomize robot link properties, call `_load_agent` with `build_separate=True` first:
+
+```python
+from sapien.physx import PhysxRigidBodyComponent
+from sapien.render import RenderBodyComponent
+
+def _load_agent(self, options: dict):
+    super()._load_agent(
+        options,
+        initial_agent_poses=sapien.Pose(),
+        build_separate=True,   # build each parallel robot independently
+    )
+
+def _load_scene(self, options: dict):
+    for link in self.agent.robot.links:
+        for i, obj in enumerate(link._objs):
+            rigid: PhysxRigidBodyComponent = obj.entity.find_component_by_type(
+                PhysxRigidBodyComponent
+            )
+            if rigid is not None:
+                rigid.mass = self._batched_episode_rng[i].uniform(
+                    low=0.1, high=1.0
+                )
+                for shape in obj.collision_shapes:
+                    shape.physical_material.dynamic_friction = (
+                        self._batched_episode_rng[i].uniform(low=0.1, high=0.3)
+                    )
+```
+
+Controller drive properties (stiffness, damping, force limit, friction) can be randomized after GPU initialization, including during `_initialize_episode`:
+
+```python
+def _load_scene(self, options: dict):
+    for joint in self.agent.robot.joints:
+        for obj in joint._objs:
+            obj.set_drive_properties(stiffness=1000, damping=100, force_limit=1000)
+            obj.set_friction(friction=0.5)
+```
+
+## Lighting randomization
+
+Override `_load_lighting` to control ambient and directional lights per sub-scene:
+
+```python
+import numpy as np
+
+class MyTaskEnv(BaseEnv):
+    def _load_lighting(self, options: dict):
+        for scene in self.scene.sub_scenes:
+            scene.ambient_light = [
+                np.random.uniform(0.2, 0.6),
+                np.random.uniform(0.2, 0.6),
+                np.random.uniform(0.2, 0.6),
+            ]
+            scene.add_directional_light(
+                [1, 1, -1], [1, 1, 1],
+                shadow=True,
+                shadow_scale=5,
+                shadow_map_size=4096,
+            )
+            scene.add_directional_light([0, 0, -1], [1, 1, 1])
+```
+
+<Note>
+The default camera shader pack is `"minimal"`, which renders a pure black background. To see lighting randomization effects you need to use the `"default"` shader pack. Add `shader_pack="default"` to your `CameraConfig` arguments.
+</Note>
+
+## Background green-screening
+
+Swap out the background of rendered images using segmentation masks without modifying the scene geometry:
+
+```python
+import mani_skill.envs
+import gymnasium as gym
+import torch
+import cv2
+
+env = gym.make("PickCube-v1", obs_mode="rgb+segmentation")
+obs, _ = env.reset()
+obs, *_ = env.step(env.action_space.sample())
+
+your_image = cv2.resize(cv2.imread("path/to/background.jpg"), (128, 128))
+bg = torch.from_numpy(your_image).to(device=env.device)
+
+# Segment IDs to replace (0 = background, plus any other actors you want)
+seg_ids = torch.tensor([0], dtype=torch.int16, device=env.device)
+seg_ids = torch.cat([
+    seg_ids,
+    env.unwrapped.scene.actors["ground"].per_scene_id,
+])
+
+for cam_name, camera_data in obs["sensor_data"].items():
+    seg = camera_data["segmentation"]
+    mask = torch.zeros_like(seg)
+    mask[torch.isin(seg, seg_ids)] = 1
+    camera_data["rgb"] = camera_data["rgb"] * (1 - mask) + bg * mask
+```
+
+## External force perturbations
+
+Apply random external forces to dynamic actors to test policy robustness:
+
+```python
+def _initialize_episode(self, env_idx: torch.Tensor, options: dict):
+    # ... other initialization ...
+
+    # Apply a random upward or sideways perturbation
+    with torch.device(self.device):
+        force = torch.zeros((self.num_envs, 3))
+        force[:, 2] = torch.rand(self.num_envs) * 5  # 0–5 N upward
+        self.obj.apply_force(force=force)
+```
+
+<Note>
+External forces are currently supported for `Actor` objects only, not for articulation links.
+</Note>
+
+## Controlling reconfiguration frequency
+
+For tasks that need to vary loaded object geometry (not just pose), set `reconfiguration_freq` to trigger reconfiguration periodically:
+
+```python
+class PickSingleYCBEnv(BaseEnv):
+    def __init__(
+        self, *args, num_envs=1,
+        reconfiguration_freq=None, **kwargs,
+    ):
+        if reconfiguration_freq is None:
+            reconfiguration_freq = 1 if num_envs == 1 else 0
+        super().__init__(
+            *args,
+            reconfiguration_freq=reconfiguration_freq,
+            num_envs=num_envs,
+            **kwargs,
+        )
+```
+
+| Value | Effect |
+|-------|--------|
+| `0` | Reconfigure once on creation, never again (default) |
+| `1` | Reconfigure on every reset |
+| `k > 1` | Reconfigure every `k` resets |
+
+For online RL with large object datasets, setting `reconfiguration_freq=10` lets objects vary every 10 resets while keeping GPU simulation fast between reconfigures.

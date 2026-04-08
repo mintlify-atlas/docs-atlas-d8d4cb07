@@ -1,0 +1,211 @@
+---
+title: 'Dexterous manipulation tasks'
+description: 'Multi-finger hand tasks requiring in-hand manipulation, rotation, and fine motor control. Uses DClaw, Allegro Hand, TriFingerPro, and Ability Hand robots.'
+keywords: ['dexterous', 'in-hand manipulation', 'dclaw', 'allegro', 'trifinger', 'rotation', 'valve']
+---
+
+Dexterous tasks require robots with multiple independently actuated fingers. They test capabilities such as in-hand reorientation, valve turning, and object insertion that are beyond the reach of simple two-finger grippers.
+
+ManiSkill includes four dexterous task families, each with multiple difficulty levels.
+
+<Info>
+  Several dexterous tasks use leveled difficulty (`Level0` through `Level3` or `Level4`) that progressively randomize geometry, direction, and object identity. Start with `Level0` and increase as the policy improves.
+</Info>
+
+## Loading a dexterous task
+
+```python
+import gymnasium as gym
+import mani_skill.envs
+
+# DClaw rotating a 3-arm valve (simplest level)
+env = gym.make(
+    "RotateValveLevel0-v1",
+    obs_mode="state",
+    render_mode="rgb_array",
+)
+obs, info = env.reset()
+
+# Allegro hand rotating an object in-hand (requires YCB assets at level 2+)
+env = gym.make(
+    "RotateSingleObjectInHandLevel0-v1",
+    obs_mode="state",
+    render_mode="rgb_array",
+)
+```
+
+<Note>
+  Tasks at `RotateSingleObjectInHandLevel2-v1` and above require the YCB asset pack.
+  Run `python -m mani_skill.utils.download_asset RotateSingleObjectInHandLevel2-v1` before use.
+</Note>
+
+## Task table
+
+| Environment ID | Robot | Dense reward | Max steps | Asset required |
+|---|---|:---:|---:|:---:|
+| `RotateValveLevel0-v1` | DClaw | ✓ | 80 | |
+| `RotateValveLevel1-v1` | DClaw | ✓ | 150 | |
+| `RotateValveLevel2-v1` | DClaw | ✓ | 150 | |
+| `RotateValveLevel3-v1` | DClaw | ✓ | 150 | |
+| `RotateValveLevel4-v1` | DClaw | ✓ | 300 | |
+| `RotateSingleObjectInHandLevel0-v1` | Allegro Hand (right, touch) | ✓ | 300 | |
+| `RotateSingleObjectInHandLevel1-v1` | Allegro Hand (right, touch) | ✓ | 300 | |
+| `RotateSingleObjectInHandLevel2-v1` | Allegro Hand (right, touch) | ✓ | 300 | ycb |
+| `RotateSingleObjectInHandLevel3-v1` | Allegro Hand (right, touch) | ✓ | 300 | ycb |
+| `InsertFlower-v1` | Floating Ability Hand (right) | | 300 | oakink-v2 |
+| `TriFingerRotateCubeLevel0-v1` | TriFingerPro | ✓ | 250 | |
+| `TriFingerRotateCubeLevel1-v1` | TriFingerPro | ✓ | 250 | |
+| `TriFingerRotateCubeLevel2-v1` | TriFingerPro | ✓ | 250 | |
+| `TriFingerRotateCubeLevel3-v1` | TriFingerPro | ✓ | 250 | |
+| `TriFingerRotateCubeLevel4-v1` | TriFingerPro | ✓ | 250 | |
+
+## Task details
+
+### RotateValve
+
+<Tabs>
+  <Tab title="Overview">
+    Use the DClaw robot to rotate a [ROBEL valve](https://sites.google.com/view/roboticsbenchmarks/platforms/dclaw). The five difficulty levels progressively randomize the valve geometry, rotation direction, and required rotation angle.
+
+    **Supported robot:** `dclaw`
+
+    | Level | Env ID | Rotation direction | Valve arms | Target angle |
+    |---|---|---|---|---|
+    | 0 | `RotateValveLevel0-v1` | Fixed (+1) | 3 | π/2 |
+    | 1 | `RotateValveLevel1-v1` | Fixed (+1) | 3 | π |
+    | 2 | `RotateValveLevel2-v1` | Fixed (+1) | 3–6 (random) | π |
+    | 3 | `RotateValveLevel3-v1` | Fixed (+1) | 3–6 (random) | π |
+    | 4 | `RotateValveLevel4-v1` | Random (±1) | 3–6 (random) | 2π |
+
+    **Randomizations (all levels):**
+    - Initial valve rotation is randomized
+    - Level 1–4: each valve arm angle is individually randomized at reconfiguration
+    - Level 2–4: number of valve arms (3–6) randomized at reconfiguration
+    - Level 4: valve arm radii slightly randomized at reconfiguration
+
+    **Success:** The valve has rotated more than the target angle from its initial position.
+
+    **Goal specification:** Rotation direction `r ∈ {+1, −1}`.
+  </Tab>
+  <Tab title="Code example">
+    ```python
+    import gymnasium as gym
+    import mani_skill.envs
+
+    for level in range(5):
+        env_id = f"RotateValveLevel{level}-v1"
+        env = gym.make(env_id, obs_mode="state")
+        obs, info = env.reset()
+        print(f"{env_id}: obs shape = {obs['agent']['qpos'].shape}")
+        env.close()
+    ```
+  </Tab>
+</Tabs>
+
+### RotateSingleObjectInHand
+
+<Tabs>
+  <Tab title="Overview">
+    Use the Allegro Hand with tactile sensors (`allegro_hand_right_touch`) to rotate an object held in the palm. Levels 0–1 use a cube; levels 2–3 replace the cube with a random YCB object.
+
+    **Supported robot:** `allegro_hand_right_touch`
+
+    | Level | Env ID | Object | Asset required |
+    |---|---|---|---|
+    | 0 | `RotateSingleObjectInHandLevel0-v1` | Cube | No |
+    | 1 | `RotateSingleObjectInHandLevel1-v1` | Cube | No |
+    | 2 | `RotateSingleObjectInHandLevel2-v1` | Random YCB | `ycb` |
+    | 3 | `RotateSingleObjectInHandLevel3-v1` | Random YCB | `ycb` |
+
+    **Randomizations:**
+    - Robot joint positions perturbed with noise σ = 0.02
+    - Object initial position perturbed with noise σ = 0.02
+    - At level 2–3: object geometry resampled from YCB at reconfiguration
+
+    **Success:** Cumulative rotation of the object exceeds the target threshold.
+  </Tab>
+  <Tab title="Code example">
+    ```python
+    import gymnasium as gym
+    import mani_skill.envs
+
+    env = gym.make(
+        "RotateSingleObjectInHandLevel0-v1",
+        obs_mode="state",
+        num_envs=64,
+    )
+    obs, info = env.reset()
+    print("Observation keys:", list(obs.keys()))
+    env.close()
+    ```
+  </Tab>
+</Tabs>
+
+### TriFingerRotateCube
+
+<Tabs>
+  <Tab title="Overview">
+    Control the TriFingerPro robot to rotate a cube to a target orientation. Five difficulty levels progressively increase the randomization of the target orientation and object properties.
+
+    **Supported robot:** `trifingerpro`
+
+    | Level | Env ID | Max steps |
+    |---|---|---:|
+    | 0 | `TriFingerRotateCubeLevel0-v1` | 250 |
+    | 1 | `TriFingerRotateCubeLevel1-v1` | 250 |
+    | 2 | `TriFingerRotateCubeLevel2-v1` | 250 |
+    | 3 | `TriFingerRotateCubeLevel3-v1` | 250 |
+    | 4 | `TriFingerRotateCubeLevel4-v1` | 250 |
+
+    **Success:** The cube orientation is within the target tolerance of the goal orientation.
+  </Tab>
+  <Tab title="Code example">
+    ```python
+    import gymnasium as gym
+    import mani_skill.envs
+
+    env = gym.make(
+        "TriFingerRotateCubeLevel0-v1",
+        obs_mode="state",
+        render_mode="rgb_array",
+    )
+    obs, info = env.reset()
+    env.close()
+    ```
+  </Tab>
+</Tabs>
+
+### InsertFlower-v1
+
+<Tabs>
+  <Tab title="Overview">
+    Control a floating Ability Hand to insert a flower stem into a target slot. Uses objects from the [OakInk-v2](https://github.com/oakink/OakInk2) dataset.
+
+    **Supported robot:** `floating_ability_hand_right`
+
+    **Asset download required:** `oakink-v2`
+
+    ```bash
+    python -m mani_skill.utils.download_asset InsertFlower-v1
+    ```
+
+    **Randomizations:**
+    - Flower spawn position randomized within a 0.05 m half-size region on the table
+
+    **Success:** Flower stem is inserted into the target slot within the defined target area.
+  </Tab>
+  <Tab title="Code example">
+    ```python
+    import gymnasium as gym
+    import mani_skill.envs
+
+    env = gym.make(
+        "InsertFlower-v1",
+        obs_mode="state",
+        render_mode="rgb_array",
+    )
+    obs, info = env.reset()
+    env.close()
+    ```
+  </Tab>
+</Tabs>

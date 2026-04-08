@@ -1,0 +1,215 @@
+---
+title: 'Controllers'
+description: 'Control modes available in ManiSkill: joint position, delta joint position, end-effector pose, and more.'
+keywords: ['controller', 'control_mode', 'action space', 'pd_joint_pos', 'pd_ee_delta_pose', 'inverse kinematics']
+---
+
+Controllers are the interface between a policy and a robot. When you call `env.step(action)`, the action tensor is passed to the active controller, which converts it into joint-level control signals (target positions or velocities) for the physics engine.
+
+At the lowest level, all robots in ManiSkill are driven by a **PD controller**: a motor applies force proportional to the error between the current and target joint state.
+
+Key facts about controllers:
+
+- The controller defines the **action space** of the environment.
+- A single robot can have **separate controllers for different joint groups** (e.g., arm vs. gripper). The full action is a concatenation of each group's action.
+- A robot may expose **multiple named controller sets** — choose one at environment creation time.
+
+## Selecting a controller
+
+Pass `control_mode` to `gym.make`:
+
+```python
+import gymnasium as gym
+import mani_skill.envs
+
+# Use delta joint position control
+env = gym.make("PickCube-v1", control_mode="pd_joint_delta_pos")
+
+# Use end-effector delta pose control
+env = gym.make("PickCube-v1", control_mode="pd_ee_delta_pose")
+```
+
+To see all controllers available for an environment:
+
+```python
+env = gym.make("PickCube-v1")
+print(env.unwrapped.agent.controller_configs.keys())
+```
+
+## Built-in controllers
+
+### Passive
+
+```python
+from mani_skill.agents.controllers import PassiveControllerConfig
+```
+
+Marks joints as uncontrolled — they receive no drive signal and are not included in the action space. Used, for example, in the CartPole environment where the hinge joint is passive and only the sliding joint is actuated.
+
+---
+
+### PD joint position (`pd_joint_pos`)
+
+```python
+from mani_skill.agents.controllers import PDJointPosControllerConfig
+```
+
+Directly specifies absolute target joint positions. The action dimension equals the number of controlled joints.
+
+$$\bar{q}(t) = a$$
+
+The action is the desired joint position vector. Action space bounds follow joint limits by default.
+
+<Note>
+`arm_pd_joint_pos` does **not** normalize the action space to `[-1, 1]`. Actions are in radians and must respect joint limits.
+</Note>
+
+```python
+env = gym.make("PickCube-v1", control_mode="pd_joint_pos")
+# Action shape: (num_envs, 7) for the 7-DOF Panda arm + gripper
+action = env.action_space.sample()
+obs, reward, terminated, truncated, info = env.step(action)
+```
+
+---
+
+### PD joint delta position (`pd_joint_delta_pos`)
+
+```python
+from mani_skill.agents.controllers import PDJointPosControllerConfig  # use_delta=True
+```
+
+Specifies a **delta** from the current joint position. The controller adds the action to the current `qpos`:
+
+$$\bar{q}(t) = q(t) + a$$
+
+The action space is normalized to `[-1, 1]`. This is the most commonly used joint-space controller for RL.
+
+```python
+env = gym.make("PickCube-v1", control_mode="pd_joint_delta_pos")
+# Action shape: (num_envs, 8) for Panda — 7 arm joints + 1 gripper
+zero_action = torch.zeros(env.action_space.shape)
+obs, reward, terminated, truncated, info = env.step(zero_action)
+```
+
+---
+
+### PD joint velocity (`pd_joint_vel`)
+
+```python
+from mani_skill.agents.controllers import PDJointVelControllerConfig
+```
+
+Controls target joint velocities instead of positions. Stiffness $K_p$ is set to 0; only the damping term $K_d$ is active.
+
+$$\bar{\dot{q}}(t) = a$$
+
+Action dimension equals the number of controlled joints.
+
+---
+
+### PD joint position + velocity (`pd_joint_pos_vel`)
+
+```python
+from mani_skill.agents.controllers import PDJointPosVelControllerConfig
+```
+
+An extension of `pd_joint_pos` that also sets target joint velocities. The action dimension doubles (`2 × nq`): the first `nq` values are target positions and the next `nq` are target velocities.
+
+---
+
+### PD end-effector delta position (`pd_ee_delta_pos`)
+
+```python
+from mani_skill.agents.controllers import PDEEPosControllerConfig
+```
+
+Controls only the **position** of the end-effector (or any designated link), with no rotation control. The action is a 3-D delta in the end-effector's workspace:
+
+$$\bar{p}(t) = p(t) + a, \quad \bar{R}(t) = R(t)$$
+
+Inverse kinematics converts the desired end-effector pose into joint targets.
+
+```python
+env = gym.make("PickCube-v1", control_mode="pd_ee_delta_pos")
+# Action shape: (num_envs, 4) for Panda — 3 translation + 1 gripper
+```
+
+<Info>
+In GPU simulation, only `frame="root_translation"` is currently supported for EE position control.
+</Info>
+
+---
+
+### PD end-effector delta pose (`pd_ee_delta_pose`)
+
+```python
+from mani_skill.agents.controllers import PDEEPoseControllerConfig
+```
+
+Controls both position **and** orientation of the end-effector. Rotation is specified as XYZ Euler angles (in radians) and converted to a quaternion internally:
+
+$$\bar{p}(t) = p(t) + a_p, \quad \bar{R}(t) = R(t) \cdot e^{[a_R]_\times}$$
+
+$$\bar{q}(t) = \text{IK}(\bar{p}(t), \bar{R}(t))$$
+
+The action is 6-dimensional: 3 for translation, 3 for rotation.
+
+```python
+env = gym.make("PickCube-v1", control_mode="pd_ee_delta_pose")
+# Action shape: (num_envs, 7) for Panda — 3 translation + 3 rotation + 1 gripper
+```
+
+Translation and rotation are decoupled: a translation-only action will not change orientation, and vice versa.
+
+#### Reference frames for end-effector control
+
+The frame for EE control determines how the delta action is interpreted. The naming scheme is `<translation_frame>:<rotation_frame>`:
+
+| Frame | Translation | Rotation |
+|---|---|---|
+| `root_translation:root_aligned_body_rotation` | World-aligned XYZ | Orientation of world frame, position of end-effector |
+| `root_translation:body_aligned_body_rotation` | World-aligned XYZ | Orientation and position of end-effector |
+| `body_translation:root_aligned_body_rotation` | End-effector-aligned XYZ | Orientation of world frame, position of end-effector |
+| `body_translation:body_aligned_body_rotation` | End-effector-aligned XYZ | Orientation and position of end-effector |
+
+The default is `root_translation:root_aligned_body_rotation`.
+
+<Warning>
+In GPU simulation only `root_translation:root_aligned_body_rotation` is supported for EE pose control.
+</Warning>
+
+---
+
+### PD end-effector absolute pose (`pd_ee_pose`)
+
+The same as `pd_ee_delta_pose` but with `use_delta=False`. Actions specify an **absolute** target position (3-D) and orientation (XYZ Euler angles, 3-D) in the root frame, similar to motion planning waypoints.
+
+---
+
+## Franka Panda controller summary
+
+The table below summarizes all arm controllers for the 7-DOF Franka Emika Panda. All controllers with `pd_` prefix translate actions into target joint positions $\bar{q}$ (and optionally velocities) for the internal PD controller. Normalized action space means actions are bounded to `[-1, 1]`.
+
+| Controller name | Action dim | Normalized | Description |
+|---|---|---|---|
+| `arm_pd_joint_pos` | 7 | No | Absolute target joint positions |
+| `arm_pd_joint_delta_pos` | 7 | Yes | Delta from current joint positions |
+| `arm_pd_joint_target_delta_pos` | 7 | Yes | Delta from previous target (not current) |
+| `arm_pd_joint_vel` | 7 | Yes | Target joint velocities |
+| `arm_pd_joint_pos_vel` | 14 | No | Target positions and velocities |
+| `arm_pd_joint_delta_pos_vel` | 14 | Yes | Delta positions and velocities |
+| `arm_pd_ee_delta_pos` | 3 | Yes | EE delta position (no rotation) |
+| `arm_pd_ee_delta_pose` | 6 | Yes | EE delta position + rotation |
+| `arm_pd_ee_target_delta_pos` | 3 | Yes | EE delta from previous target position |
+| `arm_pd_ee_target_delta_pose` | 6 | Yes | EE delta from previous target pose |
+
+The default full controller name combines arm + gripper. For example, `pd_joint_delta_pos` is short for `arm_pd_joint_delta_pos` + `gripper_pd_joint_pos` (1-D gripper, normalized).
+
+## PD controller mechanics
+
+All `pd_*` controllers implement the standard PD law:
+
+$$F(t) = K_p (\bar{q}(t) - q(t)) + K_d (\bar{\dot{q}}(t) - \dot{q}(t))$$
+
+where $K_p$ (stiffness) and $K_d$ (damping) are per-controller hyperparameters defined in the robot configuration. Gravity compensation is handled by disabling gravity on the relevant links rather than by computing it explicitly, for performance reasons.

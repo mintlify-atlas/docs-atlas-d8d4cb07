@@ -1,0 +1,191 @@
+---
+title: 'GPU simulation'
+description: 'How ManiSkill parallelizes physics simulation across thousands of environments on the GPU using the PhysX backend.'
+keywords: ['gpu', 'simulation', 'parallel', 'physx', 'sapien', 'batched', 'num_envs']
+---
+
+ManiSkill uses [NVIDIA PhysX](https://github.com/NVIDIA-Omniverse/PhysX) via [SAPIEN](https://sapien.ucsd.edu/) to simulate thousands of environments simultaneously on a single GPU. This page explains how that system works and what it means for the data you receive.
+
+## Scenes and sub-scenes
+
+GPU parallelization places all actors and articulations from every parallel environment into **one shared PhysX scene**. Each environment gets its own small rectangular workspace called a **sub-scene**. Pose data read from any object is automatically returned relative to the center of its sub-scene, not the global PhysX scene origin.
+
+The spacing between sub-scenes is controlled by `sim_config.spacing`. Setting this value too low is a common source of bugs: objects in sub-scene 0 can physically contact objects in sub-scene 1 if they extend beyond their workspace boundary.
+
+<Warning>
+When simulating large environments (houses, outdoor settings), always increase `sim_config.spacing` to prevent cross-sub-scene collisions.
+</Warning>
+
+## Enabling GPU simulation
+
+Set `num_envs` greater than 1 when calling `gym.make`. ManiSkill selects the sim backend automatically.
+
+```python
+import gymnasium as gym
+import mani_skill.envs
+
+# CPU simulation — one environment
+env = gym.make("PickCube-v1", num_envs=1)
+
+# GPU simulation — 1024 environments in parallel
+env = gym.make("PickCube-v1", num_envs=1024)
+```
+
+All returned observations, rewards, and info dictionaries are batched torch tensors on CUDA with shape `(num_envs, ...)`.
+
+## Selecting a sim backend
+
+The `sim_backend` argument controls which physics backend to use.
+
+<Tabs>
+  <Tab title="auto (default)">
+    ```python
+    gym.make("PickCube-v1", num_envs=1024, sim_backend="auto")
+    ```
+    Uses `physx_cpu` when `num_envs == 1`, and `physx_cuda` otherwise. This is the recommended default.
+  </Tab>
+  <Tab title="physx_cpu">
+    ```python
+    gym.make("PickCube-v1", num_envs=1, sim_backend="physx_cpu")
+    ```
+    Forces CPU simulation. Only supports `num_envs=1`.
+  </Tab>
+  <Tab title="physx_cuda">
+    ```python
+    gym.make("PickCube-v1", num_envs=1024, sim_backend="physx_cuda")
+    ```
+    Forces GPU simulation and auto-selects a GPU.
+  </Tab>
+  <Tab title="physx_cuda:n">
+    ```python
+    gym.make("PickCube-v1", num_envs=1024, sim_backend="physx_cuda:0")
+    ```
+    Forces GPU simulation on a specific GPU, similar to how PyTorch selects devices.
+  </Tab>
+</Tabs>
+
+<Note>
+`physx_cpu` only supports `num_envs=1`. To run multiple environments on the CPU, use Python multiprocessing with one environment per process.
+</Note>
+
+## Simulation lifecycle
+
+### Reset
+
+<Steps>
+  <Step title="Reconfiguration">
+    Objects (actors, articulations, lights) are loaded into the PhysX scene with an initial pose. This happens once on environment creation and then only as often as `reconfiguration_freq` specifies.
+  </Step>
+  <Step title="GPU buffer initialization">
+    `physx_system.gpu_init()` allocates all GPU memory buffers and sets up rendering groups for parallelized rendering across sub-scenes.
+  </Step>
+  <Step title="State initialization">
+    Poses and joint positions (`qpos`) for all actors and articulations are set for each sub-scene.
+  </Step>
+  <Step title="Apply to GPU">
+    `physx_system.gpu_apply_*` writes the initialized state from step 3 into the GPU buffers.
+  </Step>
+  <Step title="Kinematics update">
+    `physx_system.gpu_update_articulation_kinematics()` recomputes derived articulation data such as link poses.
+  </Step>
+  <Step title="Fetch observations">
+    `physx_system.gpu_fetch_*` reads back updated GPU buffers and produces the initial observation.
+  </Step>
+</Steps>
+
+The `physx_system` object is accessible in code as `env.scene.px`.
+
+### Step
+
+<Steps>
+  <Step title="Receive action">
+    The user's action tensor (shape `(num_envs, action_dim)`) is received and optionally clipped.
+  </Step>
+  <Step title="Compute control signals">
+    The controller converts actions into target joint positions or velocities.
+  </Step>
+  <Step title="Apply targets">
+    `physx_system.gpu_apply_articulation_target_position` and `gpu_apply_articulation_target_velocity` push the targets to the GPU.
+  </Step>
+  <Step title="Step physics">
+    `physx_system.step()` is called one or more times (determined by `sim_freq / control_freq`).
+  </Step>
+  <Step title="Fetch observations">
+    `physx_system.gpu_fetch_*` reads back all updated rigid body and articulation data.
+  </Step>
+  <Step title="Return outputs">
+    The step returns `(obs, reward, terminated, truncated, info)` as batched tensors.
+  </Step>
+</Steps>
+
+## Data organization on the GPU
+
+Rigid body data — pose (7D), linear velocity (3D), angular velocity (3D) — for every rigid body actor and articulation link across every sub-scene is packed contiguously in `physx_system.cuda_rigid_body_data`. The layout is not guaranteed to follow an intuitive per-sub-scene ordering; it is optimized for throughput.
+
+When multiple articulations with different degree-of-freedom counts share the same PhysX scene, SAPIEN pads each articulation's row allocation to the highest DOF present in the scene.
+
+<Info>
+You rarely need to access GPU buffers directly. ManiSkill's `Actor`, `Articulation`, and `Link` wrappers handle indexing for you and return standard batched tensors.
+</Info>
+
+## Batched tensors everywhere
+
+ManiSkill always returns data with a leading batch dimension equal to `num_envs`, even with a single CPU environment (`num_envs=1`). All data is returned as `torch.Tensor` on the appropriate device.
+
+```python
+env = gym.make("PickCube-v1", num_envs=4, obs_mode="state")
+obs, _ = env.reset()
+
+# Every value in the observation dict has shape (4, ...)
+print(obs["agent"]["qpos"].shape)   # (4, nq)
+print(obs["agent"]["qvel"].shape)   # (4, nq)
+```
+
+## Managed wrappers and views
+
+ManiSkill wraps raw SAPIEN objects with managed Python classes that expose batched data through a clean API:
+
+- **`Actor`** — wraps `sapien.Entity`, provides `.pose`, `.linear_velocity`, `.angular_velocity` as batched tensors.
+- **`Articulation`** — wraps an articulation, provides `.qpos`, `.qvel`, link poses, etc.
+- **`Link`** — wraps individual articulation links.
+- **`Pose`** — a batched version of `sapien.Pose` supporting standard tensor operations.
+
+These wrappers act as alternative **views** over the same underlying GPU buffers. Use `Actor.merge`, `Articulation.merge`, and `Link.merge` to combine objects from different sub-scenes into a single view — useful when building tasks where each sub-scene contains a different configuration.
+
+## Heterogeneous simulation
+
+Because sub-scenes are independent workspaces inside one shared PhysX scene, different sub-scenes can contain different numbers of objects, different articulation configurations, or entirely different scene layouts. The `merge` API on `Actor`, `Articulation`, and `Link` makes it practical to read data from structurally different sub-scenes without writing complex indexing loops.
+
+## Performance benchmarks
+
+Run the built-in benchmark to measure throughput on your hardware:
+
+```bash
+python -m mani_skill.examples.benchmarking.gpu_sim \
+  -e "PickCube-v1" -n 1024 -o state
+
+# With visual observations (RGBD)
+python -m mani_skill.examples.benchmarking.gpu_sim \
+  -e "PickCube-v1" -n 512 -o rgbd
+```
+
+Typical results on a single NVIDIA GPU:
+
+<CardGroup cols={2}>
+  <Card title="State observations" icon="gauge">
+    200,000+ frames per second with 1,024 parallel environments.
+  </Card>
+  <Card title="RGBD observations" icon="camera">
+    30,000+ frames per second with 512 parallel environments.
+  </Card>
+</CardGroup>
+
+Additional benchmark arguments:
+
+| Argument | Description |
+|---|---|
+| `-e` | Environment ID |
+| `-n` | Number of parallel environments |
+| `-o` | Observation mode (`state`, `rgbd`, etc.) |
+| `-c` | Control mode |
+| `--save-results` | Path to write CSV results |

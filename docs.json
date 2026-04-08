@@ -1,122 +1,110 @@
 {
   "$schema": "https://mintlify.com/docs.json",
-  "theme": "mint",
-  "name": "Mint Starter Kit",
+  "name": "ManiSkill",
+  "theme": "palm",
   "colors": {
-    "primary": "#16A34A",
-    "light": "#07C983",
-    "dark": "#15803D"
+    "primary": "#8c8c8c",
+    "light": "#1c1c1c",
+    "dark": "#d3d3d3"
   },
-  "favicon": "/favicon.svg",
+  "favicon": "https://media.brand.dev/cb1a8bd6-09cf-4012-9ddb-a539cdea1c6c.svg",
+  "logo": {
+    "light": "https://media.brand.dev/880551b7-7f4d-425c-862f-c1ff6545b527.svg",
+    "dark": "https://media.brand.dev/880551b7-7f4d-425c-862f-c1ff6545b527.svg"
+  },
+  "navbar": {
+    "primary": {
+      "type": "github",
+      "href": "https://github.com/haosulab/ManiSkill"
+    }
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/haosulab/ManiSkill"
+    }
+  },
   "navigation": {
     "tabs": [
       {
-        "tab": "Guides",
+        "tab": "Documentation",
         "groups": [
           {
-            "group": "Getting started",
+            "group": "Get Started",
             "pages": [
-              "index",
-              "quickstart",
-              "development"
+              "getting-started/introduction",
+              "getting-started/installation",
+              "getting-started/quickstart"
             ]
           },
           {
-            "group": "Customization",
+            "group": "Concepts",
             "pages": [
-              "essentials/settings",
-              "essentials/navigation"
+              "concepts/gpu-simulation",
+              "concepts/observation",
+              "concepts/controllers",
+              "concepts/sensors"
             ]
           },
           {
-            "group": "Writing content",
+            "group": "Building Tasks",
             "pages": [
-              "essentials/markdown",
-              "essentials/code",
-              "essentials/images",
-              "essentials/reusable-snippets"
+              "tutorials/custom-tasks",
+              "tutorials/loading-objects",
+              "tutorials/custom-robots",
+              "tutorials/domain-randomization"
             ]
           },
           {
-            "group": "AI tools",
+            "group": "Learning & Training",
             "pages": [
-              "ai-tools/cursor",
-              "ai-tools/claude-code",
-              "ai-tools/windsurf"
+              "learning/reinforcement-learning",
+              "learning/imitation-learning",
+              "learning/data-collection",
+              "learning/datasets"
+            ]
+          },
+          {
+            "group": "Deployment",
+            "pages": [
+              "deployment/sim2real",
+              "deployment/real2sim",
+              "deployment/docker"
             ]
           }
         ]
       },
       {
-        "tab": "API reference",
+        "tab": "Reference",
         "groups": [
           {
-            "group": "API documentation",
+            "group": "Tasks",
             "pages": [
-              "api-reference/introduction"
+              "reference/tasks/overview",
+              "reference/tasks/tabletop",
+              "reference/tasks/dexterous",
+              "reference/tasks/mobile-manipulation",
+              "reference/tasks/humanoid"
             ]
           },
           {
-            "group": "Endpoint examples",
+            "group": "Robots",
             "pages": [
-              "api-reference/endpoint/get",
-              "api-reference/endpoint/create",
-              "api-reference/endpoint/delete",
-              "api-reference/endpoint/webhook"
+              "reference/robots/overview",
+              "reference/robots/single-arm",
+              "reference/robots/mobile",
+              "reference/robots/humanoid"
+            ]
+          },
+          {
+            "group": "API",
+            "pages": [
+              "reference/api/base-env",
+              "reference/api/wrappers",
+              "reference/api/sensors"
             ]
           }
         ]
       }
-    ],
-    "global": {
-      "anchors": [
-        {
-          "anchor": "Documentation",
-          "href": "https://mintlify.com/docs",
-          "icon": "book-open-cover"
-        },
-        {
-          "anchor": "Blog",
-          "href": "https://mintlify.com/blog",
-          "icon": "newspaper"
-        }
-      ]
-    }
-  },
-  "logo": {
-    "light": "/logo/light.svg",
-    "dark": "/logo/dark.svg"
-  },
-  "navbar": {
-    "links": [
-      {
-        "label": "Support",
-        "href": "mailto:hi@mintlify.com"
-      }
-    ],
-    "primary": {
-      "type": "button",
-      "label": "Dashboard",
-      "href": "https://dashboard.mintlify.com"
-    }
-  },
-  "contextual": {
-    "options": [
-     "copy",
-     "view",
-     "chatgpt",
-     "claude",
-     "perplexity",
-     "mcp",
-     "cursor",
-     "vscode"
-   ]
-  },
-  "footer": {
-    "socials": {
-      "x": "https://x.com/mintlify",
-      "github": "https://github.com/mintlify",
-      "linkedin": "https://linkedin.com/company/mintlify"
-    }
+    ]
   }
 }

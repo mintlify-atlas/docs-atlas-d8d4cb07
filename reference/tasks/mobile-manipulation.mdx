@@ -1,0 +1,151 @@
+---
+title: 'Mobile manipulation tasks'
+description: 'Tasks combining navigation and manipulation using mobile-base robots. Covers cabinet interaction and kitchen scene environments using the Fetch robot.'
+keywords: ['mobile manipulation', 'fetch', 'navigation', 'cabinet', 'drawer', 'robocasa', 'kitchen']
+---
+
+Mobile manipulation tasks require robots to navigate through a scene before interacting with objects. Unlike table-top tasks where the robot base is fixed, these environments demand coordinated base motion and arm control.
+
+The primary robot is the **Fetch** mobile manipulator. `RoboCasaKitchen-v1` additionally supports environments with no robot (scene-only rendering).
+
+<Info>
+  For additional scene-level mobile manipulation benchmarks (e.g. full kitchen navigation), see the external benchmarks listed in the ManiSkill documentation.
+</Info>
+
+## Loading a mobile manipulation task
+
+```python
+import gymnasium as gym
+import mani_skill.envs
+
+# Open a randomly sampled cabinet drawer with the Fetch robot
+env = gym.make(
+    "OpenCabinetDrawer-v1",
+    obs_mode="rgbd",
+    control_mode="pd_joint_delta_pos",
+    robot_uids="fetch",
+    render_mode="rgb_array",
+)
+obs, info = env.reset()
+```
+
+<Note>
+  `OpenCabinetDrawer-v1` and `OpenCabinetDoor-v1` require the PartNet-Mobility cabinet assets.
+  Run `python -m mani_skill.utils.download_asset OpenCabinetDrawer-v1` before first use.
+</Note>
+
+## Task table
+
+| Environment ID | Robot | Dense reward | Sparse reward | Demos | Max steps | Asset required |
+|---|---|:---:|:---:|:---:|---:|---|
+| `OpenCabinetDrawer-v1` | Fetch | ✓ | ✓ | | 100 | `partnet_mobility_cabinet` |
+| `OpenCabinetDoor-v1` | Fetch | ✓ | ✓ | | 100 | `partnet_mobility_cabinet` |
+| `RoboCasaKitchen-v1` | Fetch / none | | | | 100 | `RoboCasa` |
+
+## Task details
+
+### OpenCabinetDrawer-v1
+
+<Tabs>
+  <Tab title="Overview">
+    Control the Fetch robot to navigate to a cabinet and pull a drawer fully open. The specific cabinet and drawer are randomized from the PartNet-Mobility dataset each episode.
+
+    **Supported robots:** `fetch`
+
+    **Randomizations:**
+    - Robot initialized 1.6–1.8 m from the cabinet, facing it
+    - Robot base orientation randomized ±9 degrees
+    - Cabinet model randomly sampled from all PartNet-Mobility cabinets with drawers
+    - Target drawer randomly sampled from available drawers on the selected cabinet
+
+    **Success:** The drawer is open at least 90% of its range and its linear/angular velocities are small.
+
+    **Goal specification:** 3D position at the center of mass of the drawer handle (visualized as a sphere in human render mode).
+  </Tab>
+  <Tab title="Code example">
+    ```python
+    import gymnasium as gym
+    import mani_skill.envs
+
+    env = gym.make(
+        "OpenCabinetDrawer-v1",
+        obs_mode="state",
+        robot_uids="fetch",
+        num_envs=16,
+    )
+    obs, info = env.reset()
+    print("Goal position:", obs["extra"]["goal_pos"])
+    env.close()
+    ```
+  </Tab>
+</Tabs>
+
+### OpenCabinetDoor-v1
+
+<Tabs>
+  <Tab title="Overview">
+    Control the Fetch robot to navigate to a cabinet and swing a door fully open. Like `OpenCabinetDrawer-v1`, cabinet and door are randomized from PartNet-Mobility.
+
+    **Supported robots:** `fetch`
+
+    **Randomizations:**
+    - Robot initialized 1.6–1.8 m from the cabinet, facing it
+    - Robot base orientation randomized ±9 degrees
+    - Cabinet model randomly sampled from all PartNet-Mobility cabinets with doors
+    - Target door randomly sampled from available doors on the selected cabinet
+
+    **Success:** The door is open at least 90% of its range and its angular velocity is small.
+
+    **Goal specification:** 3D position at the center of mass of the door handle.
+  </Tab>
+  <Tab title="Code example">
+    ```python
+    import gymnasium as gym
+    import mani_skill.envs
+
+    env = gym.make(
+        "OpenCabinetDoor-v1",
+        obs_mode="state",
+        robot_uids="fetch",
+    )
+    obs, info = env.reset()
+    env.close()
+    ```
+  </Tab>
+</Tabs>
+
+### RoboCasaKitchen-v1
+
+<Tabs>
+  <Tab title="Overview">
+    A base kitchen scene built from [RoboCasa](https://robocasa.ai/) layouts. This environment loads a fully furnished kitchen with randomized appliances, furniture, and objects. It is primarily a scene template for building custom kitchen tasks rather than a task with a fixed goal.
+
+    **Supported robots:** `fetch`, or `none` (scene-only)
+
+    **Asset download required:** `RoboCasa`
+
+    ```bash
+    python -m mani_skill.utils.download_asset RoboCasaKitchen-v1
+    ```
+
+    **Reward:** No reward or success conditions are defined. Use this as a starting point for custom tasks.
+
+    <Tip>
+      The RoboCasa scene builder exposes configurable fixture layouts and object placements. Subclass `RoboCasaKitchenEnv` to define custom reward functions and success criteria for kitchen manipulation tasks.
+    </Tip>
+  </Tab>
+  <Tab title="Code example">
+    ```python
+    import gymnasium as gym
+    import mani_skill.envs
+
+    env = gym.make(
+        "RoboCasaKitchen-v1",
+        robot_uids="fetch",
+        render_mode="human",  # interactive viewer
+    )
+    obs, info = env.reset()
+    env.close()
+    ```
+  </Tab>
+</Tabs>

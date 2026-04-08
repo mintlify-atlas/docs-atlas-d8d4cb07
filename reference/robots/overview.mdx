@@ -1,0 +1,140 @@
+---
+title: 'Robots overview'
+description: 'All robots supported in ManiSkill, organized by category. Learn how to load robots into environments and run multi-robot setups.'
+keywords: ['robots', 'robot_uids', 'agents', 'manipulators', 'humanoids', 'mobile', 'dexterous hands']
+---
+
+# Robots overview
+
+ManiSkill provides a large library of pre-built, GPU-parallelized robot models spanning single-arm manipulators, mobile platforms, humanoids, legged robots, and dexterous hands. All robots are registered by a unique string `uid` and can be loaded into any compatible environment.
+
+<Note>
+Robots that are used in existing ManiSkill tasks are the most thoroughly validated. Robots not used in any built-in task may have unrealistic dynamics or require additional tuning before sim-to-real transfer.
+</Note>
+
+## Quality grades
+
+Each robot carries a quality grade following the [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie) scale:
+
+| Grade | Description |
+|-------|-------------|
+| A+    | Values are the product of proper system identification |
+| A     | Values are realistic, but have not been properly identified |
+| B     | Stable, but some values are unrealistic |
+| C     | Conditionally stable, can be significantly improved |
+
+## Using robots
+
+Pass the `robot_uids` argument to `gymnasium.make` to select which robot to load:
+
+```python
+import gymnasium as gym
+import mani_skill.envs
+
+# Single robot
+env = gym.make("PickCube-v1", robot_uids="panda")
+
+# Specify a controller explicitly
+env = gym.make("PickCube-v1", robot_uids="panda", control_mode="pd_ee_delta_pose")
+```
+
+### Multi-robot environments
+
+Pass a tuple to `robot_uids` to load multiple robots simultaneously:
+
+```python
+# Two robots of the same type
+env = gym.make("TwoRobotPickCube-v1", robot_uids=("panda", "panda"))
+
+# Two robots of different types
+env = gym.make("SomeTask-v1", robot_uids=("panda", "fetch"))
+```
+
+<Info>
+Multi-robot support requires the task to be designed for multiple agents. Not all environments accept multiple robots.
+</Info>
+
+### Custom robots
+
+To build and register your own robot, see the [custom robots tutorial](/tutorials/custom-robots).
+
+## Robot categories
+
+<CardGroup cols={2}>
+  <Card title="Single-arm manipulators" icon="robot" href="/reference/robots/single-arm">
+    Fixed-base robot arms including Panda, xArm, WidowX, UR-10e, SO-100, and Koch v1.1.
+  </Card>
+  <Card title="Mobile manipulation" icon="truck" href="/reference/robots/mobile">
+    Mobile robots with a wheeled or articulated base: Fetch, Google Robot, and WidowXAI.
+  </Card>
+  <Card title="Humanoids and legged robots" icon="person" href="/reference/robots/humanoid">
+    Bipedal and quadrupedal robots including Unitree H1, G1, Go2, Stompy, and ANYmal C.
+  </Card>
+  <Card title="Dexterous hands" icon="hand" href="/reference/robots/humanoid#dexterous-hands">
+    High-DOF hand robots: Allegro, DClaw, TriFingerPro, and Inspire Hand.
+  </Card>
+</CardGroup>
+
+## All registered robot UIDs
+
+The table below lists every robot currently registered in ManiSkill. The `robot_uid` string is what you pass to `robot_uids=`.
+
+### Single-arm manipulators
+
+| Robot | `robot_uid` | DOF | Quality |
+|-------|------------|-----|---------|
+| Franka Emika Panda | `panda` | 9 | A |
+| Panda with wrist camera | `panda_wristcam` | 9 | A |
+| Panda with stick tool | `panda_stick` | 7 | A |
+| Floating Panda gripper | `floating_panda_gripper` | — | B |
+| xArm6 with Robotiq gripper | `xarm6_robotiq` | 12 | A |
+| xArm6 with Robotiq + wrist camera | `xarm6_robotiq_wristcam` | 12 | A |
+| xArm6 no gripper | `xarm6_nogripper` | 6 | A |
+| xArm6 no gripper + wrist camera | `xarm6_nogripper_wristcam` | 6 | A |
+| xArm7 with Ability hand | `xarm7_ability` | 17 | A |
+| WidowX 250S | `widowx250s` | 8 | B |
+| UR10e | `ur_10e` | 6 | B |
+| SO-100 | `so100` | 6 | A |
+| Koch v1.1 | `koch-v1.1` | 6 | A |
+| Floating Robotiq 2F-85 gripper | `floating_robotiq_2f_85_gripper` | — | C |
+
+### Mobile manipulation
+
+| Robot | `robot_uid` | DOF | Quality |
+|-------|------------|-----|---------|
+| Fetch Mobile Manipulator | `fetch` | 15 | B |
+| Google Robot | `googlerobot` | — | B |
+| WidowXAI | `widowxai` | 8 | B |
+| WidowXAI with wrist camera | `widowxai_wristcam` | 8 | B |
+
+### Humanoids and legged robots
+
+| Robot | `robot_uid` | DOF | Quality |
+|-------|------------|-----|---------|
+| Unitree H1 | `unitree_h1` | 19 | B |
+| Unitree H1 Simplified | `unitree_h1_simplified` | 19 | B |
+| Unitree G1 | `unitree_g1` | 37 | B |
+| Unitree G1 Simplified Legs | `unitree_g1_simplified_legs` | 37 | B |
+| Unitree G1 Simplified Upper Body | `unitree_g1_simplified_upper_body` | 25 | B |
+| Unitree G1 Upper Body + Head Camera | `unitree_g1_simplified_upper_body_with_head_camera` | 25 | B |
+| Unitree G1 Upper Body Right Arm | `unitree_g1_simplified_upper_body_right_arm` | — | B |
+| Unitree Go2 | `unitree_go2` | 12 | B |
+| Unitree Go2 Simplified | `unitree_go2_simplified_locomotion` | 12 | B |
+| Stompy | `stompy` | 37 | C |
+| ANYmal C | `anymal_c` | 12 | B |
+| Mujoco Humanoid | `humanoid` | — | A |
+
+### Dexterous hands
+
+| Robot | `robot_uid` | DOF | Quality |
+|-------|------------|-----|---------|
+| Allegro Hand Right | `allegro_hand_right` | 16 | B |
+| Allegro Hand Left | `allegro_hand_left` | 16 | B |
+| Allegro Hand Right (touch sensing) | `allegro_hand_right_touch` | 16 | B |
+| DClaw | `dclaw` | 9 | B |
+| TriFingerPro | `trifingerpro` | 9 | B |
+| Fixed Inspire Hand Right | `fixed_inspire_hand_right` | 8 | B |
+| Fixed Inspire Hand Left | `fixed_inspire_hand_left` | 8 | B |
+| Floating Inspire Hand Right | `floating_inspire_hand_right` | — | B |
+| Floating Inspire Hand Left | `floating_inspire_hand_left` | — | B |
+| Floating Ability Hand Right | `floating_ability_hand_right` | — | — |

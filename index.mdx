@@ -1,97 +1,81 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "ManiSkill"
+description: "GPU-parallelized robotics simulation and benchmark framework for training and evaluating generalizable manipulation skills."
 ---
 
-## Setting up
+ManiSkill is a powerful open-source robotics simulator built on [SAPIEN](https://sapien.ucsd.edu/), providing a Gymnasium-compatible interface for reinforcement learning and imitation learning workflows. Run thousands of parallel environments on a single GPU — achieving 200,000+ FPS for state-based simulation and 30,000+ FPS with visual rendering.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Installation" icon="download" href="/getting-started/installation">
+    Install ManiSkill and set up Vulkan rendering in minutes.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Quickstart" icon="rocket" href="/getting-started/quickstart">
+    Run your first parallel simulation with a working code example.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Task Reference" icon="list" href="/reference/tasks/overview">
+    Browse 50+ built-in tasks across tabletop, dexterous, and mobile manipulation.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="Robot Reference" icon="robot" href="/reference/robots/overview">
+    Explore 35+ supported robot embodiments from single-arm to humanoids.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## Why ManiSkill?
 
-Everything you need to create world-class documentation.
+<CardGroup cols={2}>
+  <Card title="GPU Parallelization" icon="bolt" href="/concepts/gpu-simulation">
+    Simulate thousands of environments simultaneously on a single GPU for high-throughput data collection.
+  </Card>
+  <Card title="Rich Observations" icon="eye" href="/concepts/observation">
+    Collect state, RGB, depth, segmentation, and point cloud data — all GPU-accelerated.
+  </Card>
+  <Card title="Flexible Controllers" icon="gamepad" href="/concepts/controllers">
+    Choose from joint position, delta pose, and many other control modes to match your algorithm.
+  </Card>
+  <Card title="Custom Tasks" icon="wrench" href="/tutorials/custom-tasks">
+    Build your own CPU/GPU-simulated tasks with a clean object-oriented API.
+  </Card>
+</CardGroup>
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+## Get running in 3 steps
 
-## Need inspiration?
+<Steps>
+  <Step title="Install ManiSkill">
+    ```bash
+    pip install --upgrade mani_skill
+    pip install torch
+    ```
+  </Step>
+  <Step title="Run a parallel simulation">
+    ```python
+    import gymnasium as gym
+    import mani_skill.envs
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+    env = gym.make("PickCube-v1", num_envs=16, obs_mode="state", control_mode="pd_joint_delta_pos")
+    obs, _ = env.reset(seed=0)
+    for _ in range(200):
+        obs, reward, terminated, truncated, info = env.step(env.action_space.sample())
+    env.close()
+    ```
+  </Step>
+  <Step title="Train with your favorite algorithm">
+    Use the Gymnasium-compatible interface with PPO, SAC, Diffusion Policy, or any other RL/IL framework. See the [learning guides](/learning/reinforcement-learning) to get started.
+  </Step>
+</Steps>
+
+## Learn more
+
+<CardGroup cols={2}>
+  <Card title="Reinforcement Learning" icon="brain" href="/learning/reinforcement-learning">
+    Set up PPO, SAC, and TD-MPC2 baselines with GPU-parallelized training.
+  </Card>
+  <Card title="Imitation Learning" icon="graduation-cap" href="/learning/imitation-learning">
+    Train Behavior Cloning and Diffusion Policy from demonstrations.
+  </Card>
+  <Card title="Sim2Real" icon="arrows-rotate" href="/deployment/sim2real">
+    Deploy policies trained in simulation to real robot hardware.
+  </Card>
+  <Card title="API Reference" icon="code" href="/reference/api/base-env">
+    Full documentation for the BaseEnv class and all configuration options.
+  </Card>
+</CardGroup>

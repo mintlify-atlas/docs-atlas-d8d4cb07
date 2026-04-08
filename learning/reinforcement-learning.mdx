@@ -1,0 +1,327 @@
+---
+title: "Reinforcement learning"
+description: "Set up ManiSkill environments for RL training and run state-based or visual baselines with PPO, SAC, or TD-MPC2."
+keywords: ["reinforcement learning", "PPO", "SAC", "TD-MPC2", "vectorized environments", "GPU simulation"]
+---
+
+ManiSkill supports all kinds of reinforcement learning methods via a unified API and provides multiple ready-to-use, tested baselines. All baseline results are published to the [public Weights & Biases workspace](https://wandb.ai/stonet2000/ManiSkill) where you can filter by algorithm, environment type, and observation mode.
+
+## Environment setup
+
+ManiSkill environments are created with `gymnasium.make`. By default the result is a **batched** environment: every input and output is batched over `num_envs` parallel environments. This is not standard Gymnasium API.
+
+```python
+import mani_skill.envs
+import gymnasium as gym
+
+N = 4
+env = gym.make("PickCube-v1", num_envs=N)
+env.action_space       # shape (N, D)
+env.observation_space  # shape (N, ...)
+env.reset()
+obs, rew, terminated, truncated, info = env.step(env.action_space.sample())
+# obs (N, ...), rew (N,), terminated (N,), truncated (N,)
+```
+
+### Single-environment (CPU) API
+
+Apply `CPUGymWrapper` to get a standard single-environment Gymnasium interface. This wrapper unbatches everything and converts tensors to NumPy so that any library expecting the standard `gym.Env` API works without modification.
+
+```python
+import mani_skill.envs
+import gymnasium as gym
+from mani_skill.utils.wrappers.gymnasium import CPUGymWrapper
+
+env = gym.make("PickCube-v1", num_envs=1)
+env = CPUGymWrapper(env)
+env.action_space       # shape (D,)
+env.observation_space  # shape (...)
+obs, rew, terminated, truncated, info = env.step(env.action_space.sample())
+# rew (float), terminated (bool), truncated (bool)
+```
+
+### Vectorized environment API
+
+Use `ManiSkillVectorEnv` to conform to the Gymnasium `VectorEnv` (also known as `AsyncVectorEnv`) interface, so that algorithms that assume a vectorized API work without changes.
+
+```python
+import mani_skill.envs
+import gymnasium as gym
+from mani_skill.vector.wrappers.gymnasium import ManiSkillVectorEnv
+
+N = 4
+env = gym.make("PickCube-v1", num_envs=N)
+env = ManiSkillVectorEnv(env, auto_reset=True, ignore_terminations=False)
+env.action_space             # shape (N, D)
+env.single_action_space      # shape (D,)
+env.observation_space        # shape (N, ...)
+env.single_observation_space # shape (...)
+```
+
+`auto_reset` controls whether a parallel environment resets automatically when it terminates or is truncated. `ignore_terminations` controls whether environments reset on `terminated=True`, enabling partial resets where some environments reset while others continue.
+
+<Note>
+For efficiency, everything returned by `ManiSkillVectorEnv` is a batched **torch tensor on the GPU**, not a NumPy array on the CPU. Account for this difference when comparing to standard Gymnasium vectorized environments.
+</Note>
+
+## Observation and action spaces
+
+Set `obs_mode` when calling `gym.make` to choose what observations the environment returns:
+
+| `obs_mode` | Description |
+|---|---|
+| `state` | Flat vector of privileged ground-truth state (robot joints, object poses) |
+| `state_dict` | Same as `state` but returned as a structured dictionary |
+| `rgb` | RGB images from task cameras |
+| `depth` | Depth images from task cameras |
+| `rgbd` | RGB + depth combined |
+| `pointcloud` | Point cloud observations |
+
+<Warning>
+When `obs_mode` is not `state` or `state_dict`, privileged state information such as ground-truth object poses is automatically removed. Do not use `env.render()` to obtain image observations — image data is returned directly by `env.reset()` and `env.step()`.
+</Warning>
+
+## Evaluation
+
+Fair evaluation requires a consistent setup across all algorithms and environments:
+
+- Turn off partial resets so environments do not reset on success, failure, or termination (`ignore_terminations=True`).
+- Reconfigure all environments on reset (`reconfiguration_freq=1`) to randomize object geometries in tasks that support it.
+
+<Tabs>
+  <Tab title="GPU vectorized">
+    ```python
+    import gymnasium as gym
+    import torch
+    from collections import defaultdict
+    from mani_skill.vector.wrappers.gymnasium import ManiSkillVectorEnv
+
+    env_id = "PushCube-v1"
+    num_eval_envs = 64
+    env_kwargs = dict(obs_mode="state")
+
+    eval_envs = gym.make(env_id, num_envs=num_eval_envs, reconfiguration_freq=1, **env_kwargs)
+    eval_envs = ManiSkillVectorEnv(eval_envs, ignore_terminations=True, record_metrics=True)
+
+    obs, _ = eval_envs.reset(seed=0)
+    eval_metrics = defaultdict(list)
+    for _ in range(400):
+        action = eval_envs.action_space.sample()
+        obs, rew, terminated, truncated, info = eval_envs.step(action)
+        if truncated.any():
+            for k, v in info["final_info"]["episode"].items():
+                eval_metrics[k].append(v.float())
+
+    for k in eval_metrics.keys():
+        print(f"{k}_mean: {torch.mean(torch.stack(eval_metrics[k])).item()}")
+    ```
+  </Tab>
+  <Tab title="CPU vectorized">
+    ```python
+    import gymnasium as gym
+    import numpy as np
+    from collections import defaultdict
+    from mani_skill.utils.wrappers import CPUGymWrapper
+
+    env_id = "PickCube-v1"
+    num_eval_envs = 8
+    env_kwargs = dict(obs_mode="state")
+
+    def cpu_make_env(env_id, env_kwargs=dict()):
+        def thunk():
+            env = gym.make(env_id, reconfiguration_freq=1, **env_kwargs)
+            env = CPUGymWrapper(env, ignore_terminations=True, record_metrics=True)
+            return env
+        return thunk
+
+    if __name__ == "__main__":
+        vector_cls = gym.vector.SyncVectorEnv if num_eval_envs == 1 \
+            else lambda x: gym.vector.AsyncVectorEnv(x, context="forkserver")
+        eval_envs = vector_cls([cpu_make_env(env_id, env_kwargs) for _ in range(num_eval_envs)])
+
+        obs, _ = eval_envs.reset(seed=0)
+        eval_metrics = defaultdict(list)
+        for _ in range(400):
+            action = eval_envs.action_space.sample()
+            obs, rew, terminated, truncated, info = eval_envs.step(action)
+            if truncated.any():
+                for final_info in info["final_info"]:
+                    for k, v in final_info["episode"].items():
+                        eval_metrics[k].append(v)
+
+        for k in eval_metrics.keys():
+            print(f"{k}_mean: {np.mean(eval_metrics[k])}")
+    ```
+  </Tab>
+</Tabs>
+
+The following metrics are recorded during evaluation:
+
+| Metric | Description |
+|---|---|
+| `success_once` | Task was successful at any point in the episode |
+| `success_at_end` | Task was successful at the final step |
+| `fail_once` | Task entered a failure state at any point |
+| `fail_at_end` | Task was in a failure state at the final step |
+| `return` | Total reward accumulated over the episode |
+
+## Useful wrappers
+
+<CardGroup cols={2}>
+  <Card title="RecordEpisode" icon="video">
+    Records videos and/or HDF5 trajectory files during rollouts. Apply last, after all other environment wrappers.
+  </Card>
+  <Card title="FlattenRGBDObservations" icon="layer-group">
+    Flattens `obs_mode="rgbd"` or `obs_mode="rgb+depth"` observations into a simple dictionary with a combined `rgbd` tensor and a `state` tensor.
+  </Card>
+</CardGroup>
+
+## Baselines
+
+ManiSkill provides several online RL baselines that are implemented, tested, and benchmarked.
+
+<CardGroup cols={3}>
+  <Card title="PPO" icon="chart-line" href="https://github.com/haosulab/ManiSkill/blob/main/examples/baselines/ppo">
+    Proximal Policy Optimization, adapted from CleanRL and LeanRL. Supports state-based and RGB-based RL in a single-file implementation.
+  </Card>
+  <Card title="SAC" icon="arrows-rotate" href="https://github.com/haosulab/ManiSkill/blob/main/examples/baselines/sac">
+    Soft Actor-Critic, adapted from CleanRL. Supports state-based and RGBD-based RL.
+  </Card>
+  <Card title="TD-MPC2" icon="robot" href="https://github.com/haosulab/ManiSkill/blob/main/examples/baselines/tdmpc2">
+    Temporal Difference Learning for Model Predictive Control 2. Supports vectorized state-based and visual-based RL.
+  </Card>
+</CardGroup>
+
+### PPO (CleanRL)
+
+<Steps>
+  <Step title="Navigate to the PPO baseline directory">
+    ```bash
+    cd examples/baselines/ppo
+    ```
+  </Step>
+  <Step title="Train a state-based policy">
+    ```bash
+    python ppo.py --env_id="PushCube-v1" \
+      --num_envs=2048 --update_epochs=8 --num_minibatches=32 \
+      --total_timesteps=2_000_000 --eval_freq=10 --num-steps=20
+    ```
+
+    `PushCube-v1` can train in under a minute on GPU. `PickCube-v1` takes 2–5 minutes.
+  </Step>
+  <Step title="Train a visual (RGB) policy">
+    ```bash
+    python ppo_rgb.py --env_id="PushCube-v1" \
+      --num_envs=256 --update_epochs=8 --num_minibatches=8 \
+      --total_timesteps=1_000_000 --eval_freq=10 --num-steps=20
+    ```
+
+    Tune `--num_envs` based on available GPU memory — rendering visual observations is memory-intensive. The settings above stay under 15 GB.
+  </Step>
+  <Step title="Evaluate a trained checkpoint">
+    ```bash
+    python ppo.py --env_id="PushCube-v1" \
+      --evaluate --checkpoint=path/to/model.pt \
+      --num_eval_envs=1 --num-eval-steps=1000
+    ```
+
+    <Note>
+    Set `--num_eval_envs=1` when evaluating on tasks with geometry randomization (such as `PickSingleYCB`) to ensure trajectories can be replayed reproducibly.
+    </Note>
+  </Step>
+</Steps>
+
+For compiled PPO with CUDA Graphs support (experimental), install additional dependencies and use `ppo_fast.py`:
+
+```bash
+pip install torchrl tensordict
+python ppo_fast.py --env_id="PushCube-v1" ...
+```
+
+### SAC (CleanRL)
+
+<Steps>
+  <Step title="Navigate to the SAC baseline directory">
+    ```bash
+    cd examples/baselines/sac
+    ```
+  </Step>
+  <Step title="Train a state-based policy">
+    ```bash
+    python sac.py --env_id="PickCube-v1" \
+      --num_envs=32 --utd=0.5 --buffer_size=500_000 \
+      --total_timesteps=500_000 --eval_freq=50_000 \
+      --control-mode="pd_ee_delta_pos"
+    ```
+  </Step>
+  <Step title="Train a visual (RGBD) policy">
+    ```bash
+    python sac_rgbd.py --env_id="PickCube-v1" --obs_mode="rgb" \
+      --num_envs=32 --utd=0.5 --buffer_size=300_000 \
+      --control-mode="pd_ee_delta_pos" --camera_width=64 --camera_height=64 \
+      --total_timesteps=1_000_000 --eval_freq=10_000
+    ```
+
+    Lower camera resolution reduces memory usage significantly. Pass `--no-include-state` to exclude state information from observations (use with caution — many environments encode goal information as part of state).
+  </Step>
+</Steps>
+
+### TD-MPC2
+
+<Steps>
+  <Step title="Install dependencies">
+    ```bash
+    cd examples/baselines/tdmpc2
+    conda env create -f environment.yaml
+    conda activate tdmpc2-ms
+    ```
+  </Step>
+  <Step title="Train a state-based policy">
+    ```bash
+    python train.py env_id=PushCube-v1
+    ```
+
+    With optional configuration overrides:
+
+    ```bash
+    python train.py model_size=5 steps=1_000_000 seed=1 exp_name=default \
+      env_id=PushCube-v1 env_type=gpu num_envs=32 \
+      control_mode=pd_ee_delta_pose obs=state
+    ```
+  </Step>
+  <Step title="Train a visual (RGB) policy">
+    ```bash
+    python train.py buffer_size=500_000 steps=5_000_000 seed=1 \
+      env_id=PushCube-v1 env_type=gpu num_envs=32 \
+      control_mode=pd_ee_delta_pose obs=rgb
+    ```
+  </Step>
+  <Step title="Evaluate and generate videos">
+    ```bash
+    python evaluate.py model_size=5 seed=1 exp_name=default \
+      env_id=PushCube-v1 control_mode=pd_ee_delta_pose obs=state \
+      save_video_local=true checkpoint=/absolute/path/to/checkpoint.pt
+    ```
+
+    Videos are saved under `logs/{env_id}/{seed}/{exp_name}/videos`.
+  </Step>
+</Steps>
+
+## Standard benchmark
+
+The RL standard benchmark consists of two groups covering a wide range of task types (table-top manipulation, mobile manipulation, locomotion, dexterous manipulation):
+
+- **Small set** (recommended for limited compute): `PushCube-v1`, `PickCube-v1`, `PegInsertionSide-v1`, `PushT-v1`, `HumanoidPlaceAppleInBowl-v1`, `AnymalC-Reach-v1`, `OpenCabinetDrawer-v1`
+- **Large set** (50 tasks): still in development
+
+All standard benchmark tasks provide normalized dense reward functions. Results following the standardized evaluation setup above are published to the [ManiSkill Weights & Biases workspace](https://api.wandb.ai/links/stonet2000/k6lz966q).
+
+<Tip>
+When replaying evaluation trajectories for higher-quality video, use ray tracing:
+
+```bash
+python -m mani_skill.trajectory.replay_trajectory \
+  --traj-path=path/to/trajectory.h5 --use-env-states --shader="rt-fast" \
+  --save-video --allow-failure -o "none"
+```
+</Tip>

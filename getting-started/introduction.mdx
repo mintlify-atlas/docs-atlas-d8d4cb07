@@ -1,0 +1,85 @@
+---
+title: 'Introduction'
+description: 'ManiSkill is a GPU-parallelized robotics simulator built on SAPIEN, with a strong focus on manipulation skills and robot learning.'
+keywords: ['robotics', 'simulation', 'GPU', 'reinforcement learning', 'imitation learning', 'manipulation']
+---
+
+ManiSkill is a powerful unified framework for robot simulation and training powered by [SAPIEN](https://sapien.ucsd.edu/). It provides a standard Gymnasium interface for reinforcement learning, imitation learning, and sim2real workflows — all backed by massively parallelized GPU simulation.
+
+## Key capabilities
+
+**GPU-parallelized simulation and rendering**
+
+ManiSkill uses SAPIEN's GPU backend to run thousands of physics environments simultaneously. On a single RTX 4090 you can achieve:
+
+- **200,000+ FPS** for state-based simulation
+- **30,000+ FPS** for RGBD + Segmentation data collection
+
+**Gymnasium-compatible interface**
+
+Every task follows the standard [Gymnasium](https://gymnasium.farama.org/) API. Switching between single-environment and massively vectorized simulation requires only the `num_envs` argument — no code restructuring needed.
+
+**Broad task and robot coverage**
+
+ManiSkill ships with 50+ tasks spanning table-top manipulation, dexterous manipulation, mobile manipulation, humanoid control, and drawing/cleaning. More than 35 robot embodiments are included, from single-arm robots (Panda, UR-e, xArm) to humanoids (Unitree H1, G1, Stompy) and quadrupeds (Unitree Go, Anymal).
+
+**Robot learning baselines**
+
+Pre-tuned baselines are provided for:
+- **Reinforcement Learning**: PPO, SAC, TD-MPC2
+- **Imitation Learning**: Behavior Cloning, Diffusion Policy
+- **Vision-Language-Action models**: Octo, RDT-1B, RT-X
+
+**Sim2real and real2sim**
+
+ManiSkill includes sim2real tooling to deploy simulation-trained policies on real hardware, and real2sim environments to evaluate real-world policies at 100× the speed using GPU simulation.
+
+**Ray-tracing rendering**
+
+Tasks can be rendered with ray-tracing for photorealistic visuals. Scene datasets from AI2THOR and ReplicaCAD are supported for large-scale scene manipulation.
+
+## System requirements
+
+Most capabilities require Linux with an NVIDIA GPU. Limited support is available on Windows and macOS.
+
+| System / GPU         | CPU simulation | GPU simulation | Rendering |
+| -------------------- | -------------- | -------------- | --------- |
+| Linux / NVIDIA GPU   | ✅             | ✅             | ✅        |
+| Windows / NVIDIA GPU | ✅             | ❌             | ✅        |
+| Windows / AMD GPU    | ✅             | ❌             | ✅        |
+| WSL / Anything       | ✅             | ❌             | ❌        |
+| macOS / Anything     | ✅             | ❌             | ✅        |
+
+<Note>
+  GPU simulation requires a CUDA-capable NVIDIA GPU on Linux. The Vulkan driver must be installed to enable any rendering. See the [installation page](/getting-started/installation) for details.
+</Note>
+
+## Where to go next
+
+<CardGroup cols={2}>
+  <Card title="Installation" icon="download" href="/getting-started/installation">
+    Install ManiSkill, set up Vulkan, and verify your environment.
+  </Card>
+  <Card title="Quickstart" icon="rocket" href="/getting-started/quickstart">
+    Run your first simulation with PickCube-v1 in minutes.
+  </Card>
+  <Card title="Tasks" icon="list" href="/reference/tasks/overview">
+    Browse all 50+ included tasks across manipulation, locomotion, and more.
+  </Card>
+  <Card title="Robots" icon="robot" href="/reference/robots/overview">
+    Explore the 35+ supported robot embodiments.
+  </Card>
+</CardGroup>
+
+## Citation
+
+ManiSkill3 was published at [RSS 2025](https://roboticsconference.org/). If you use it in your work, please cite:
+
+```bibtex
+@article{taomaniskill3,
+  title={ManiSkill3: GPU Parallelized Robotics Simulation and Rendering for Generalizable Embodied AI},
+  author={Stone Tao and Fanbo Xiang and Arth Shukla and Yuzhe Qin and Xander Hinrichsen and Xiaodi Yuan and Chen Bao and Xinsong Lin and Yulin Liu and Tse-kai Chan and Yuan Gao and Xuanlin Li and Tongzhou Mu and Nan Xiao and Arnav Gurha and Viswesh Nagaswamy Rajesh and Yong Woo Choi and Yen-Ru Chen and Zhiao Huang and Roberto Calandra and Rui Chen and Shan Luo and Hao Su},
+  journal = {Robotics: Science and Systems},
+  year={2025},
+}
+```

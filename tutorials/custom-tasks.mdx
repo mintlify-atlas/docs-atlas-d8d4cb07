@@ -1,0 +1,394 @@
+---
+title: 'Building custom tasks'
+description: 'Create your own CPU/GPU-parallelized robotics tasks by subclassing BaseEnv.'
+keywords: ['custom task', 'BaseEnv', 'reward', 'evaluate', 'register_env', 'ManiSkill']
+---
+
+Building custom tasks in ManiSkill is straightforward. ManiSkill abstracts away GPU memory management for parallel simulation so you can focus on defining your task logic. By the end of this guide you will have a working environment that runs on both CPU and GPU.
+
+A task is defined by five concerns:
+
+1. **Loading** — what objects, robots, and sensors exist in the scene (runs once on reconfiguration)
+2. **Initialization** — how the scene state is randomized each episode reset
+3. **Evaluation** — when the task is considered a success or failure
+4. **Observations** — what extra state is exposed to the agent
+5. **Rewards** — dense/sparse signals that guide learning
+
+<Steps>
+
+<Step title="Create the task class">
+
+All tasks inherit from `BaseEnv` and must be registered with the `@register_env` decorator so they can be created via `gym.make`.
+
+```python
+import sapien
+import torch
+import numpy as np
+from typing import Any, Union
+
+from mani_skill.envs.sapien_env import BaseEnv
+from mani_skill.utils.registration import register_env
+from mani_skill.agents.robots import Fetch, Panda
+from mani_skill.sensors.camera import CameraConfig
+from mani_skill.utils import sapien_utils
+from mani_skill.utils.structs.types import GPUMemoryConfig, SimConfig
+
+@register_env("MyTask-v1", max_episode_steps=200)
+class MyTaskEnv(BaseEnv):
+    """
+    Task Description
+    ----------------
+    Describe what the robot must accomplish.
+
+    Randomizations
+    --------------
+    - Object start pose is randomized each episode.
+
+    Success Conditions
+    ------------------
+    - Describe the success condition here.
+    """
+
+    SUPPORTED_ROBOTS = ["panda", "fetch"]
+    agent: Union[Panda, Fetch]
+
+    def __init__(self, *args, robot_uids="panda", robot_init_qpos_noise=0.02, **kwargs):
+        self.robot_init_qpos_noise = robot_init_qpos_noise
+        super().__init__(*args, robot_uids=robot_uids, **kwargs)
+```
+
+`max_episode_steps` sets the time limit after which the environment truncates. `SUPPORTED_ROBOTS` restricts which robots users can pass via `robot_uids`. The `agent` type annotation enables IDE auto-completion for properties shared across all listed robots (such as `.tcp`).
+
+</Step>
+
+<Step title="Configure simulation parameters">
+
+Override `_default_sim_config` to tune GPU memory and physics settings. You can reference `self.num_envs` because the property is read after the environment count is fixed.
+
+```python
+@property
+def _default_sim_config(self):
+    return SimConfig(
+        gpu_memory_config=GPUMemoryConfig(
+            found_lost_pairs_capacity=2**25,
+            max_rigid_patch_count=2**18,
+            max_rigid_contact_count=2**19,
+        )
+    )
+```
+
+Key parameters in `SimConfig`:
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `spacing` | `5` | Meters between parallel sub-scenes. Increase if objects could cross boundaries. |
+| `sim_freq` | `100` | Physics steps per second. |
+| `control_freq` | `20` | Policy steps per second. Each policy step runs `sim_freq/control_freq` physics steps. |
+| `solver_position_iterations` | `15` | Accuracy of contact solving. Use `4` for locomotion, `≥15` for manipulation. |
+
+</Step>
+
+<Step title="Load the scene">
+
+`_load_scene` is called once during reconfiguration. Load all objects here — robots, actors, articulations, and scene builders. Set initial poses that avoid inter-object collisions.
+
+```python
+from mani_skill.utils.building.scene_builders import TableSceneBuilder
+
+def _load_agent(self, options: dict):
+    # Place the robot 1 m above the origin so it doesn't intersect the table on init
+    super()._load_agent(options, sapien.Pose(p=[0, 0, 1]))
+
+def _load_scene(self, options: dict):
+    # A scene builder adds a table and floor and positions supported robots sensibly
+    self.table_scene = TableSceneBuilder(env=self)
+    self.table_scene.build()
+
+    # Build a simple red dynamic cube
+    builder = self.scene.create_actor_builder()
+    builder.add_box_collision(half_size=[0.02] * 3)
+    builder.add_box_visual(
+        half_size=[0.02] * 3,
+        material=sapien.render.RenderMaterial(base_color=[1, 0, 0, 1]),
+    )
+    builder.initial_pose = sapien.Pose(p=[0, 0, 0.02])
+    self.obj = builder.build(name="cube")
+```
+
+<Note>
+Always set `builder.initial_pose` before calling `build()`. In GPU simulation, objects that overlap at initialization can cause instabilities that are hard to debug.
+</Note>
+
+Actor types returned by different build calls:
+
+| Method | Physics | When to use |
+|--------|---------|-------------|
+| `builder.build()` | Dynamic | Movable objects the robot interacts with |
+| `builder.build_kinematic()` | Kinematic | Objects whose pose you control directly (e.g. a camera mount) |
+| `builder.build_static()` | Static | Fixed environment geometry (walls, floors). Lowest memory cost. |
+
+</Step>
+
+<Step title="Initialize each episode">
+
+`_initialize_episode` runs every time `env.reset()` is called. Set randomized states for all non-static actors and the robot here. The `env_idx` argument lists which parallel environments are being reset (ManiSkill supports partial resets).
+
+```python
+from mani_skill.utils.structs.pose import Pose
+
+def _initialize_episode(self, env_idx: torch.Tensor, options: dict):
+    with torch.device(self.device):
+        b = len(env_idx)
+        self.table_scene.initialize(env_idx)
+
+        # Randomize cube XY position in [-0.1, 0.1]
+        p = torch.zeros((b, 3))
+        p[..., :2] = torch.rand((b, 2)) * 0.2 - 0.1
+        p[..., 2] = 0.02  # half-height of cube
+        obj_pose = Pose.create_from_pq(p=p, q=[1, 0, 0, 0])
+        self.obj.set_pose(obj_pose)
+```
+
+`Pose.create_from_pq` accepts a mix of batched and unbatched arguments. If `p` has shape `(b, 3)` and `q` is a flat list, it broadcasts `q` across the batch automatically.
+
+ManiSkill's safety guard ensures `self.obj.set_pose` only modifies the `b` environments being reset, never the others.
+
+</Step>
+
+<Step title="Evaluate success and failure">
+
+`evaluate` runs every `env.step`. Return a dictionary with `"success"` and/or `"fail"` boolean tensors of shape `(num_envs,)`.
+
+```python
+def evaluate(self):
+    # Success: cube centre is within 0.05 m of the goal position
+    dist = torch.linalg.norm(
+        self.obj.pose.p[..., :2] - self.goal_region.pose.p[..., :2],
+        dim=1,
+    )
+    return {
+        "success": dist < 0.05,
+        "fail": torch.zeros(self.num_envs, device=self.device, dtype=bool),
+    }
+```
+
+<Warning>
+All values in the returned dictionary must be batched tensors of length `num_envs`. Non-batched scalars will cause subtle bugs in parallel simulation.
+</Warning>
+
+The `info` dict produced by `evaluate` is passed to `_get_obs_extra` and the reward functions. You can add any extra diagnostic keys you want alongside `"success"` and `"fail"`.
+
+For tasks with no terminal condition (e.g. continuous control), return an empty dictionary.
+
+</Step>
+
+<Step title="Add extra observations">
+
+`_get_obs_extra` augments the default proprioceptive observations with task-relevant state. It receives the `info` dict from `evaluate`.
+
+```python
+from typing import Dict
+
+def _get_obs_extra(self, info: Dict):
+    obs = dict(
+        tcp_pose=self.agent.tcp.pose.raw_pose,
+    )
+    if self.obs_mode_struct.use_state:
+        # Only expose ground-truth object pose for state-based obs modes
+        obs.update(
+            goal_pos=self.goal_region.pose.p,
+            obj_pose=self.obj.pose.raw_pose,
+        )
+    return obs
+```
+
+`self.obs_mode_struct.use_state` is `True` when the environment is created with `obs_mode="state"` or `obs_mode="state_dict"`. For visual observation modes, the agent should rely on rendered images rather than privileged ground-truth positions.
+
+</Step>
+
+<Step title="Implement reward functions">
+
+Define `compute_dense_reward` and `compute_normalized_dense_reward`. The normalized version is what `env.step` returns by default.
+
+```python
+def compute_dense_reward(self, obs: Any, action: torch.Tensor, info: Dict):
+    # Stage 1: reach the object
+    tcp_to_obj = torch.linalg.norm(
+        self.agent.tcp.pose.p - self.obj.pose.p, dim=1
+    )
+    reaching_reward = 1 - torch.tanh(5 * tcp_to_obj)
+
+    # Stage 2: push the object to the goal
+    obj_to_goal = torch.linalg.norm(
+        self.obj.pose.p[..., :2] - self.goal_region.pose.p[..., :2], dim=1
+    )
+    placing_reward = 1 - torch.tanh(5 * obj_to_goal)
+
+    reward = reaching_reward + placing_reward
+    reward[info["success"]] = 3.0  # bonus on success
+    return reward
+
+def compute_normalized_dense_reward(self, obs: Any, action: torch.Tensor, info: Dict):
+    max_reward = 3.0
+    return self.compute_dense_reward(obs=obs, action=action, info=info) / max_reward
+```
+
+Dense reward functions are optional. If omitted, those reward modes will raise an error when requested. Sparse reward is always available when `evaluate` returns `"success"` or `"fail"`: +1 on success, -1 on failure, 0 otherwise.
+
+Select the reward mode at environment creation:
+
+```python
+import gymnasium as gym
+env = gym.make("MyTask-v1", reward_mode="normalized_dense")  # default
+env = gym.make("MyTask-v1", reward_mode="dense")
+env = gym.make("MyTask-v1", reward_mode="sparse")
+```
+
+</Step>
+
+<Step title="Configure cameras">
+
+Add sensor cameras (used in visual observations) and a human-render camera (used for video recording).
+
+```python
+@property
+def _default_sensor_configs(self):
+    pose = sapien_utils.look_at(eye=[0.3, 0, 0.6], target=[-0.1, 0, 0.1])
+    return [
+        CameraConfig(
+            "base_camera", pose=pose,
+            width=128, height=128,
+            fov=np.pi / 2, near=0.01, far=100,
+        )
+    ]
+
+@property
+def _default_human_render_camera_configs(self):
+    pose = sapien_utils.look_at([0.6, 0.7, 0.6], [0.0, 0.0, 0.35])
+    return CameraConfig(
+        "render_camera", pose=pose,
+        width=512, height=512,
+        fov=1, near=0.01, far=100,
+    )
+```
+
+`sapien_utils.look_at(eye, target)` returns a `sapien.Pose` for a camera at `eye` looking toward `target`.
+
+To debug camera views:
+
+```python
+import gymnasium as gym
+import matplotlib.pyplot as plt
+
+env = gym.make("MyTask-v1", render_mode="sensors")
+env.reset()
+plt.imshow(env.render())
+plt.show()
+```
+
+<Tip>
+Position sensor cameras so they frame only the relevant work-space. Large areas of blank background produce depth values of 0 (infinite), which can degrade visual policy training.
+</Tip>
+
+</Step>
+
+</Steps>
+
+## Complete minimal template
+
+The code below is the minimal implementation that compiles and runs. Copy it as a starting point and fill in the task-specific logic.
+
+```python minimal_template.py
+from typing import Any, Union
+
+import numpy as np
+import sapien
+import torch
+
+from mani_skill.agents.robots import Fetch, Panda
+from mani_skill.envs.sapien_env import BaseEnv
+from mani_skill.sensors.camera import CameraConfig
+from mani_skill.utils import sapien_utils
+from mani_skill.utils.registration import register_env
+from mani_skill.utils.structs.types import SimConfig
+
+
+@register_env("CustomEnv-v1", max_episode_steps=200)
+class CustomEnv(BaseEnv):
+
+    SUPPORTED_ROBOTS = ["panda", "fetch"]
+    agent: Union[Panda, Fetch]
+
+    def __init__(self, *args, robot_uids="panda", robot_init_qpos_noise=0.02, **kwargs):
+        self.robot_init_qpos_noise = robot_init_qpos_noise
+        super().__init__(*args, robot_uids=robot_uids, **kwargs)
+
+    @property
+    def _default_sim_config(self):
+        return SimConfig()
+
+    @property
+    def _default_sensor_configs(self):
+        pose = sapien_utils.look_at(eye=[0.3, 0, 0.6], target=[-0.1, 0, 0.1])
+        return [CameraConfig("base_camera", pose=pose, width=128, height=128, fov=np.pi / 2)]
+
+    @property
+    def _default_human_render_camera_configs(self):
+        pose = sapien_utils.look_at([0.6, 0.7, 0.6], [0.0, 0.0, 0.35])
+        return CameraConfig("render_camera", pose=pose, width=512, height=512, fov=1)
+
+    def _load_agent(self, options: dict):
+        super()._load_agent(options, sapien.Pose(p=[0, 0, 0]))
+
+    def _load_scene(self, options: dict):
+        pass
+
+    def _initialize_episode(self, env_idx: torch.Tensor, options: dict):
+        pass
+
+    def evaluate(self):
+        return {
+            "success": torch.zeros(self.num_envs, device=self.device, dtype=bool),
+            "fail": torch.zeros(self.num_envs, device=self.device, dtype=bool),
+        }
+
+    def _get_obs_extra(self, info: dict):
+        return dict()
+
+    def compute_dense_reward(self, obs: Any, action: torch.Tensor, info: dict):
+        return torch.zeros(self.num_envs, device=self.device)
+
+    def compute_normalized_dense_reward(self, obs: Any, action: torch.Tensor, info: dict):
+        max_reward = 1.0
+        return self.compute_dense_reward(obs=obs, action=action, info=info) / max_reward
+```
+
+## Running your task
+
+Once registered, create and step through the environment just like any Gym environment:
+
+```python
+import gymnasium as gym
+import your_task_module  # importing registers the env
+
+env = gym.make("CustomEnv-v1", num_envs=16, render_mode="rgb_array")
+obs, info = env.reset(seed=0)
+for _ in range(50):
+    action = env.action_space.sample()
+    obs, reward, terminated, truncated, info = env.step(action)
+env.close()
+```
+
+Pass `num_envs > 1` to enable GPU-parallelized simulation automatically.
+
+## Required method summary
+
+| Method | Called when | Purpose |
+|--------|-------------|---------|
+| `_load_agent` | Reconfiguration | Set robot initial pose |
+| `_load_scene` | Reconfiguration | Load all actors, articulations, scene builders |
+| `_initialize_episode` | Every `env.reset` | Randomize object and robot states |
+| `evaluate` | Every `env.step` | Compute success / failure flags |
+| `_get_obs_extra` | Every `env.step` | Return task-specific observation data |
+| `compute_dense_reward` | Every `env.step` | Raw dense reward (optional) |
+| `compute_normalized_dense_reward` | Every `env.step` | Normalized reward in `[0, 1]` (optional) |

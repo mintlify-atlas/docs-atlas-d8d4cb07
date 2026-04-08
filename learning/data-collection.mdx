@@ -1,0 +1,203 @@
+---
+title: "Data collection"
+description: "Collect robot demonstration data in ManiSkill using motion planning or teleoperation, and save trajectories as HDF5 files with the RecordEpisode wrapper."
+keywords: ["data collection", "motion planning", "teleoperation", "RecordEpisode", "HDF5", "demonstrations"]
+---
+
+ManiSkill provides tools to collect demonstration data programmatically through motion planning or interactively through teleoperation. All tools use the `RecordEpisode` wrapper to save trajectories and optional videos to `.h5` data files. To load these files after collection, see the [datasets](/learning/datasets) page.
+
+## RecordEpisode wrapper
+
+`RecordEpisode` is the central tool for saving trajectory data in ManiSkill. It records actions, environment states, observations (if an observation mode is set), and optional reward signals to a pair of files:
+
+- **`trajectory.h5`** — the actual trajectory data in HDF5 format
+- **`trajectory.json`** — metadata including environment info and episode details
+
+Apply this wrapper last, after all other environment wrappers, before any vectorized environment interface wrapper.
+
+```python
+import gymnasium as gym
+import mani_skill.envs
+from mani_skill.utils.wrappers.record import RecordEpisode
+
+env = gym.make("PickCube-v1", num_envs=1)
+env = RecordEpisode(
+    env,
+    output_dir="demos/my_collection/PickCube-v1",
+    save_trajectory=True,
+    save_video=True,
+    video_fps=20,
+)
+```
+
+The metadata JSON file stores:
+
+| Field | Description |
+|---|---|
+| `env_info.env_id` | Task ID |
+| `env_info.max_episode_steps` | Maximum steps per episode |
+| `env_info.env_kwargs` | Keyword arguments to recreate the environment |
+| `episodes[i].reset_kwargs` | Keyword arguments to reproduce the exact start state |
+| `episodes[i].control_mode` | Controller used for the episode |
+| `episodes[i].elapsed_steps` | Number of steps in the trajectory |
+| `source_type` | How data was generated: `"motionplanning"`, `"human"`, or `"rl"` |
+| `source_desc` | Longer description of the data collection process |
+
+## Motion planning
+
+ManiSkill provides built-in motion planning solutions using the [mplib](https://github.com/haosulab/MPlib) library, which is included with ManiSkill and requires no extra installation.
+
+Solutions are provided for the Panda arm for a set of tasks. Each solution decomposes the task into a sequence of pick, place, and move operations by controlling the end-effector pose and gripper.
+
+### Running motion planning
+
+```bash
+# Run headless and save trajectory and video
+python -m mani_skill.examples.motionplanning.panda.run \
+  -e "PickCube-v1" --save-video
+
+# Visualize with the interactive GUI
+python -m mani_skill.examples.motionplanning.panda.run \
+  -e "StackCube-v1" --vis
+
+# Print help and list all tasks with solutions
+python -m mani_skill.examples.motionplanning.panda.run -h
+```
+
+Trajectory data is saved as `.h5` files to `demos/motionplanning/<env_id>/`.
+
+### Example: PickCube-v1 solution decomposition
+
+The `PickCube-v1` motion planning solution proceeds as:
+
+1. Move the gripper just above the red cube, oriented to match the cube's facing direction.
+2. Lower the gripper so the fingers surround the cube.
+3. Close the gripper.
+4. Move the gripper to above the goal location so the tool center point (TCP) is at the goal.
+
+<Note>
+Motion planning solutions must be written by a human engineer and tuned per task. They cannot easily handle highly dynamic tasks. For such tasks, use teleoperation or RL to generate data instead.
+</Note>
+
+## Teleoperation
+
+ManiSkill provides interactive teleoperation systems for collecting human demonstrations.
+
+### Click+drag system
+
+The click+drag system lets you control the Panda arm end-effector by clicking and dragging in a GUI window. Motion planning is used under the hood to move the arm to the target pose you specify.
+
+**Requirements:** display, mouse, keyboard
+
+**Best for:** precise manipulation tasks with two-finger grippers (picking, stacking, inserting). Not suitable for highly dynamic tasks such as throwing.
+
+#### Starting a teleoperation session
+
+```bash
+python -m mani_skill.examples.teleoperation.interactive_panda -e "StackCube-v1"
+```
+
+#### Keyboard controls
+
+| Key | Action |
+|---|---|
+| Drag | Move the end-effector target to a new position/rotation |
+| `n` | Generate a trajectory to the current target pose (via motion planning) |
+| `g` | Toggle gripper open/closed |
+| `c` | Save the current trajectory and start a new episode |
+| `q` | Quit and save all collected trajectories |
+| `h` | Show the help menu |
+
+Trajectories are saved to `demos/teleop/<env_id>/` along with videos of each demonstration.
+
+### VR and other devices
+
+<Info>
+Meta Quest 3 and Apple Vision Pro teleoperation are currently in development.
+</Info>
+
+## HDF5 trajectory format
+
+All collected trajectories share the same HDF5 format regardless of which collection method was used. Each `.h5` file is paired with a `.json` metadata file of the same base name.
+
+### File naming convention
+
+Files follow the pattern:
+
+```
+trajectory.{obs_mode}.{control_mode}.{sim_backend}.h5
+```
+
+For example, `trajectory.state.pd_ee_delta_pos.physx_cpu.h5` contains demonstrations with state observations, end-effector delta pose control, collected on the CPU simulation backend.
+
+The default `trajectory.h5` is shorthand for `trajectory.none.pd_joint_pos.physx_cpu.h5` — no observation data and `pd_joint_pos` control.
+
+### Trajectory data structure
+
+Each trajectory is stored under the key `traj_{episode_id}` (e.g., `traj_0`) and contains:
+
+| Field | Shape | Dtype | Description |
+|---|---|---|---|
+| `actions` | `[T, A]` | `float32` | Actions taken at each step |
+| `terminated` | `[T]` | `bool` | Whether the episode terminated at each step |
+| `truncated` | `[T]` | `bool` | Whether the episode was truncated at each step |
+| `env_states` | `[T+1, D]` | `float32` | Full environment state at each step |
+| `success` *(optional)* | `[T]` | `bool` | Task success signal (if defined) |
+| `fail` *(optional)* | `[T]` | `bool` | Task failure signal (if defined) |
+| `obs` *(optional)* | `[T+1, ...]` | varies | Observations (present after replay with an obs mode) |
+
+`env_states` is stored as a nested dictionary of arrays:
+
+```python
+env_state = env.get_state_dict()
+# {
+#   "actors": {
+#     "actor_id": [...numpy_actor_state...],
+#   },
+#   "articulations": {
+#     "articulation_id": [...numpy_articulation_state...],
+#   }
+# }
+```
+
+To index into `env_states` at a specific timestep:
+
+```python
+import mani_skill.trajectory.utils as trajectory_utils
+
+env_states = trajectory_utils.dict_to_list_of_dicts(env_states)
+env_state_at_10 = trajectory_utils.index_dict(env_states, 10)
+env.set_state_dict(env_state_at_10)
+```
+
+### Reading a trajectory file
+
+```python
+import h5py
+from mani_skill.utils.io_utils import load_json
+
+dataset_file = "demos/PickCube-v1/trajectory.state.pd_ee_delta_pos.physx_cpu.h5"
+data = h5py.File(dataset_file, "r")
+json_data = load_json(dataset_file.replace(".h5", ".json"))
+
+episodes = json_data["episodes"]
+env_info = json_data["env_info"]
+
+# Access the first trajectory
+traj = data["traj_0"]
+print(traj["actions"].shape)      # (T, A)
+print(traj["env_states"].keys())  # nested dict keys
+```
+
+### Reproducing a trajectory
+
+Use the metadata JSON to recreate the exact environment state that the trajectory started from:
+
+```python
+import gymnasium as gym
+import mani_skill.envs
+
+env = gym.make(env_info["env_id"], **env_info["env_kwargs"])
+episode = episodes[0]
+env.reset(**episode["reset_kwargs"])
+```

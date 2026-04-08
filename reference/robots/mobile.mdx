@@ -1,0 +1,159 @@
+---
+title: 'Mobile manipulation robots'
+description: 'Mobile robots in ManiSkill with wheeled bases and articulated arms: Fetch, Google Robot, and WidowXAI. Includes robot_uid strings, DOF, and navigation capabilities.'
+keywords: ['fetch', 'googlerobot', 'widowxai', 'mobile manipulation', 'mobile base', 'navigation']
+---
+
+# Mobile manipulation robots
+
+Mobile manipulation robots combine a wheeled or articulated mobile base with one or more robot arms. In ManiSkill their bases are modelled with planar motion joints, giving them the ability to navigate a scene while performing manipulation.
+
+<Note>
+Mobile robots have more complex controller action spaces than fixed-base arms. The action vector for a mobile robot typically includes sub-vectors for the base, arm, body (torso/head), and gripper. Check the source code for the exact joint ordering.
+</Note>
+
+---
+
+## Fetch Mobile Manipulator
+
+**UID:** `fetch`  
+**DOF:** 15 (3 base + 3 body + 7 arm + 2 gripper)  
+**Base type:** Differential drive (2 wheels)  
+**Quality:** B  
+**Source:** [`fetch.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/fetch/fetch.py)
+
+The Fetch robot from Fetch Robotics is a full mobile manipulator with a height-adjustable torso, a pan-tilt head, and a 7-DOF arm with a parallel-jaw gripper. It is used in several built-in ManiSkill navigation and manipulation tasks.
+
+### Joints
+
+| Group | Joints |
+|-------|--------|
+| Base | `root_x_axis_joint`, `root_y_axis_joint`, `root_z_rotation_joint` |
+| Body | `head_pan_joint`, `head_tilt_joint`, `torso_lift_joint` |
+| Arm | `shoulder_pan_joint`, `shoulder_lift_joint`, `upperarm_roll_joint`, `elbow_flex_joint`, `forearm_roll_joint`, `wrist_flex_joint`, `wrist_roll_joint` |
+| Gripper | `l_gripper_finger_joint`, `r_gripper_finger_joint` |
+
+### Cameras
+
+The Fetch includes two built-in camera sensors:
+
+- `fetch_head` — 128×128, FOV 2, mounted at `head_camera_link`
+- `fetch_hand` — 128×128, FOV 2, mounted at `gripper_link` (offset `[-0.1, 0, 0.1]`)
+
+### Controllers
+
+`pd_joint_delta_pos`, `pd_joint_pos`, `pd_ee_delta_pos`, `pd_ee_delta_pose`, `pd_ee_delta_pose_align`, `pd_joint_target_delta_pos`, `pd_ee_target_delta_pos`, `pd_ee_target_delta_pose`, `pd_joint_vel`, `pd_joint_pos_vel`, `pd_joint_delta_pos_vel`, `pd_joint_delta_pos_stiff_body`
+
+<Info>
+The `pd_joint_delta_pos_stiff_body` controller uses very high stiffness/damping on the body joints. This is useful when you want to fix the head and torso while only moving the arm and base.
+</Info>
+
+The base uses a `PDBaseForwardVelControllerConfig` that maps actions to forward velocity and yaw rate `[forward ∈ [-1, 1], yaw ∈ [-π, π]]`. The arm uses standard PD joint or end-effector controllers.
+
+### Collision groups
+
+The Fetch uses custom collision group bits to prevent the wheels and base from colliding with the environment floor:
+
+- `FETCH_WHEELS_COLLISION_BIT = 30`
+- `FETCH_BASE_COLLISION_BIT = 31`
+
+```python
+import gymnasium as gym
+import mani_skill.envs
+
+env = gym.make("FetchPickAndPlace-v1", robot_uids="fetch")
+env = gym.make("FetchPickAndPlace-v1", robot_uids="fetch", control_mode="pd_ee_delta_pose")
+```
+
+---
+
+## Google Robot
+
+**UID:** `googlerobot`  
+**DOF:** varies (uses default base-class controllers)  
+**Base type:** Mobile (base not yet fully modelled — arm fixed in current implementation)  
+**Quality:** B  
+**Source:** [`googlerobot.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/googlerobot/googlerobot.py)
+
+The Google Robot is a mobile manipulator used in the RT-2 and related real-to-sim transfer research. The ManiSkill model is sourced from the `google_robot_meta_sim_fix_fingertip.urdf` used in RT-X simulation benchmarks.
+
+<Warning>
+The mobile base for the Google Robot is not yet fully modelled in ManiSkill. The current implementation fixes the base and exposes the arm joints only. A comment in the source marks this as a TODO.
+</Warning>
+
+### Cameras
+
+A high-resolution overhead camera is included:
+
+- `overhead_camera` — 640×512, mounted at `link_camera`, uses a custom intrinsic matrix `[[425, 0, 305], [0, 413.1, 233], [0, 0, 1]]`
+
+### Controllers
+
+`pd_joint_pos`, `pd_joint_delta_pos` (base class defaults)
+
+```python
+env = gym.make("GoogleRobotPickObject-v1", robot_uids="googlerobot")
+```
+
+---
+
+## WidowXAI
+
+The WidowXAI is a compact mobile-base arm platform built around the WidowX chassis. Two variants are available.
+
+<Tabs>
+  <Tab title="widowxai">
+
+**UID:** `widowxai`  
+**DOF:** 8 (7 arm/carriage joints + gripper)  
+**Base type:** Fixed base (mobile base not exposed in current model)  
+**Quality:** B  
+**Source:** [`widowxai.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/widowxai/widowxai.py)
+
+The WidowXAI uses a 6-DOF arm (`joint_0`–`joint_5`) plus a carriage joint (`left_carriage_joint`) and a single-joint gripper. Gripper range is `[0, 0.044]` m.
+
+**Arm joints:** `joint_0`, `joint_1`, `joint_2`, `joint_3`, `joint_4`, `joint_5`, `left_carriage_joint`  
+**Gripper:** `left_carriage_joint` (mirrored)  
+**End-effector link:** `ee_gripper_link`
+
+**Controllers:** `pd_joint_delta_pos`, `pd_joint_pos`, `pd_joint_target_delta_pos`
+
+```python
+env = gym.make("PickCube-v1", robot_uids="widowxai")
+```
+
+  </Tab>
+  <Tab title="widowxai_wristcam">
+
+**UID:** `widowxai_wristcam`  
+**DOF:** 8  
+**Quality:** B  
+**Source:** [`widowxai_wristcam.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/widowxai/widowxai_wristcam.py)
+
+The `widowxai` variant with an Intel RealSense D405 wrist camera.
+
+**Camera:** `wrist_camera` — 128×128, FOV π/2, mounted at `camera_link`
+
+**Controllers:** Same as `widowxai`
+
+```python
+env = gym.make("PickCube-v1", robot_uids="widowxai_wristcam")
+```
+
+  </Tab>
+</Tabs>
+
+---
+
+## Comparison
+
+| Feature | Fetch | Google Robot | WidowXAI |
+|---------|-------|-------------|---------|
+| `robot_uid` | `fetch` | `googlerobot` | `widowxai` / `widowxai_wristcam` |
+| Base DOF | 3 (x, y, θ) | — (not yet exposed) | — |
+| Arm DOF | 7 | varies | 7 |
+| Total DOF | 15 | varies | 8 |
+| Head/torso | Yes (3 DOF) | No | No |
+| Built-in cameras | Head + hand | Overhead (640×512) | Optional wrist |
+| Quality | B | B | B |
+

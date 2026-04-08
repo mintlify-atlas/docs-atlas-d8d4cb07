@@ -1,0 +1,379 @@
+---
+title: 'Sensors and cameras'
+description: 'API reference for CameraConfig, StereoDepthCameraConfig, shader packs, and sensor configuration in ManiSkill.'
+keywords: ['CameraConfig', 'sensors', 'camera', 'shader', 'depth', 'rgb', 'StereoDepthCamera']
+---
+
+# Sensors and cameras
+
+ManiSkill environments use a sensor system built on SAPIEN cameras. All cameras are configured via `CameraConfig` (or `StereoDepthCameraConfig`) and attached to the environment through two separate channels:
+
+- **Sensor cameras** — provide observations returned by `env.step()` and `env.get_obs()`.
+- **Human render cameras** — provide images returned by `env.render()` when `render_mode="rgb_array"`.
+
+Sensor configurations can be overridden at environment creation time using the `sensor_configs`, `human_render_camera_configs`, and `viewer_camera_configs` arguments to `gym.make`.
+
+---
+
+## CameraConfig
+
+**Location:** `mani_skill.sensors.camera.CameraConfig`
+
+A dataclass that fully describes a single camera sensor. Both sensor cameras and human render cameras use this configuration.
+
+```python
+from mani_skill.sensors.camera import CameraConfig
+import sapien
+import numpy as np
+
+config = CameraConfig(
+    uid="wrist_cam",
+    pose=sapien.Pose([0.1, 0, 0.05], [1, 0, 0, 0]),
+    width=128,
+    height=128,
+    fov=np.pi / 3,
+    near=0.01,
+    far=100,
+    shader_pack="default",
+)
+```
+
+### Fields
+
+<ParamField path="body.uid" type="str" required>
+  Unique identifier for this camera. Used as the dictionary key in `env._sensors` and in observation dictionaries.
+</ParamField>
+
+<ParamField path="body.pose" type="sapien.Pose | Pose" required>
+  Camera pose in world space (or relative to the mount if `mount` is set). Accepts a SAPIEN `Pose` object or a ManiSkill `Pose` wrapper. For use with `gym.make` sensor overrides, a 7-element list `[x, y, z, qw, qx, qy, qz]` is also accepted.
+</ParamField>
+
+<ParamField path="body.width" type="int" required>
+  Image width in pixels.
+</ParamField>
+
+<ParamField path="body.height" type="int" required>
+  Image height in pixels.
+</ParamField>
+
+<ParamField path="body.fov" type="float | None" default="None">
+  Vertical field of view in radians. Exactly one of `fov` or `intrinsic` must be set.
+</ParamField>
+
+<ParamField path="body.near" type="float" default="0.01">
+  Near clipping plane distance in meters.
+</ParamField>
+
+<ParamField path="body.far" type="float" default="100">
+  Far clipping plane distance in meters.
+</ParamField>
+
+<ParamField path="body.intrinsic" type="Array | None" default="None">
+  3×3 camera intrinsics matrix. Exactly one of `fov` or `intrinsic` must be set.
+</ParamField>
+
+<ParamField path="body.entity_uid" type="str | None" default="None">
+  UID string of a robot link to mount the camera on. Used by agent classes to specify mounted cameras by link name. Mutually exclusive with `mount`.
+</ParamField>
+
+<ParamField path="body.mount" type="Actor | Link | None" default="None">
+  A SAPIEN `Actor` or articulation `Link` to mount the camera on. When set, the camera's global pose is computed as `mount.pose * pose` (i.e. `pose` is relative to the mount). Mutually exclusive with `entity_uid`.
+</ParamField>
+
+<ParamField path="body.shader_pack" type="str" default='"minimal"'>
+  Name of the shader pack to use for rendering. See [Shader packs](#shader-packs) for available options and their supported textures.
+</ParamField>
+
+<ParamField path="body.shader_config" type="ShaderConfig | None" default="None">
+  A fully custom `ShaderConfig` object. When set, `shader_pack` is derived from the config rather than from the string. Use this for advanced per-camera shader customization.
+</ParamField>
+
+---
+
+## StereoDepthCameraConfig
+
+**Location:** `mani_skill.sensors.depth_camera.StereoDepthCameraConfig`
+
+Extends `CameraConfig` to use SAPIEN's stereo depth sensor, which computes depth via stereo matching rather than from depth buffers. Produces more physically plausible depth images.
+
+```python
+from mani_skill.sensors.depth_camera import StereoDepthCameraConfig
+import sapien
+
+config = StereoDepthCameraConfig(
+    uid="stereo_cam",
+    pose=sapien.Pose([0, 0, 0.5]),
+    width=848,
+    height=480,
+    fov=1.1,
+    min_depth=0.05,
+)
+```
+
+### Additional fields
+
+<ParamField path="body.min_depth" type="float" default="0.05">
+  Minimum depth value in meters for the stereo matching algorithm.
+</ParamField>
+
+All fields from `CameraConfig` are inherited. `StereoDepthCameraConfig` can be created from an existing `CameraConfig` via the class method:
+
+```python
+stereo_config = StereoDepthCameraConfig.fromCameraConfig(camera_config)
+```
+
+### Enabling stereo depth via sensor_configs
+
+You can upgrade any camera to use stereo depth by passing `use_stereo_depth=True` in the sensor override dict:
+
+```python
+env = gym.make(
+    "PickCube-v1",
+    obs_mode="depth",
+    sensor_configs={"use_stereo_depth": True},
+)
+```
+
+Or for a specific camera only:
+
+```python
+env = gym.make(
+    "PickCube-v1",
+    obs_mode="depth",
+    sensor_configs={"base_camera": {"use_stereo_depth": True}},
+)
+```
+
+---
+
+## Shader packs
+
+The `shader_pack` field of `CameraConfig` controls which SAPIEN rendering pipeline is used and which image modalities are available. The default for sensor cameras is `"minimal"`.
+
+### Available shader packs
+
+<Tabs>
+  <Tab title="minimal">
+    Fastest shader with minimal GPU memory usage. Recommended for RL training.
+
+    **Available textures:** `rgb`, `depth`, `position`, `segmentation`
+
+    | Texture | Output key | Shape | Dtype |
+    |---|---|---|---|
+    | `Color` | `rgb` | `(H, W, 3)` | `uint8` |
+    | `PositionSegmentation` | `depth` | `(H, W, 1)` | `int16` |
+    | `PositionSegmentation` | `position` | `(H, W, 3)` | `int16` (millimeters) |
+    | `PositionSegmentation` | `segmentation` | `(H, W, 1)` | `int16` |
+
+    ```python
+    sensor_configs={"shader_pack": "minimal"}
+    ```
+  </Tab>
+  <Tab title="default">
+    Higher-quality rasterization shader. Supports additional textures for normal and albedo maps. Uses float32 for color and position.
+
+    **Available textures:** `rgb`, `depth`, `position`, `segmentation`, `normal`, `albedo`
+
+    | Texture | Output key | Shape | Dtype |
+    |---|---|---|---|
+    | `Color` | `rgb` | `(H, W, 3)` | `uint8` |
+    | `Position` | `depth` | `(H, W, 1)` | `int16` |
+    | `Position` | `position` | `(H, W, 3)` | `int16` (millimeters) |
+    | `Segmentation` | `segmentation` | `(H, W, 1)` | `int16` |
+    | `Normal` | `normal` | `(H, W, 3)` | `float32` |
+    | `Albedo` | `albedo` | `(H, W, 3)` | `uint8` |
+
+    ```python
+    sensor_configs={"shader_pack": "default"}
+    ```
+  </Tab>
+  <Tab title="rt / rt-med / rt-fast">
+    Ray-tracing shaders for photorealistic rendering. Requires an NVIDIA GPU with ray-tracing support.
+
+    <Warning>
+      Ray-tracing can only run on a single environment at a time (`num_envs=1` or `parallel_in_single_scene=True`).
+    </Warning>
+
+    **Available textures:** `rgb`, `depth`, `position`, `segmentation`, `normal`, `albedo`
+
+    | Shader pack | Samples/pixel | Path depth | Denoiser | Use case |
+    |---|---|---|---|---|
+    | `rt` | 32 | 16 | OptiX | Highest quality |
+    | `rt-med` | 4 | 3 | OptiX | Medium quality |
+    | `rt-fast` | 2 | 1 | OptiX | Fastest ray tracing |
+
+    ```python
+    env = gym.make(
+        "PickCube-v1",
+        num_envs=1,
+        obs_mode="rgb",
+        sensor_configs={"shader_pack": "rt-fast"},
+    )
+    ```
+  </Tab>
+</Tabs>
+
+---
+
+## Overriding sensor configs via gym.make
+
+The `sensor_configs`, `human_render_camera_configs`, and `viewer_camera_configs` arguments to `gym.make` accept a flat dictionary whose keys are either:
+
+1. **Attribute names** (e.g. `"width"`, `"height"`, `"shader_pack"`) — applied globally to all cameras in that group.
+2. **Camera UIDs** (e.g. `"base_camera"`, `"hand_camera"`) — applied only to the named camera, overriding global values.
+
+Camera-specific values take precedence over global values.
+
+```python
+env = gym.make(
+    "PickCube-v1",
+    obs_mode="rgb+depth",
+    sensor_configs={
+        # Global overrides for all sensor cameras
+        "width": 256,
+        "height": 256,
+        "shader_pack": "default",
+        # Camera-specific override
+        "base_camera": {
+            "fov": 1.2,
+            "near": 0.05,
+        },
+    },
+    human_render_camera_configs={
+        "shader_pack": "rt-fast",
+        "width": 1280,
+        "height": 720,
+    },
+)
+```
+
+---
+
+## Mounting cameras
+
+Cameras can be attached to robot links or arbitrary actors so that they follow the object's pose.
+
+### Mounting via entity_uid (agent cameras)
+
+Agent classes define mounted cameras using `entity_uid` to reference a link by name:
+
+```python
+CameraConfig(
+    uid="wrist_cam",
+    pose=sapien.Pose([0.1, 0, 0.05]),
+    width=128,
+    height=128,
+    fov=np.pi / 3,
+    entity_uid="panda_hand",  # name of the robot link
+)
+```
+
+### Mounting via Actor/Link object
+
+For cameras added in task code, pass the `mount` argument directly:
+
+```python
+class MyTask(BaseEnv):
+    @property
+    def _default_sensor_configs(self):
+        # mount a camera on a box actor
+        return CameraConfig(
+            uid="obj_cam",
+            pose=sapien.Pose([0, 0, 0.1]),
+            width=64,
+            height=64,
+            fov=np.pi / 2,
+            mount=self.box_actor,  # Actor or Link
+        )
+```
+
+---
+
+## Custom camera configurations in tasks
+
+Task subclasses override `_default_sensor_configs` and `_default_human_render_camera_configs` to define cameras:
+
+```python
+import numpy as np
+import sapien
+from mani_skill.envs.sapien_env import BaseEnv
+from mani_skill.sensors.camera import CameraConfig
+from mani_skill.utils.registration import register_env
+
+
+@register_env("MyTask-v1", max_episode_steps=200)
+class MyTask(BaseEnv):
+
+    @property
+    def _default_sensor_configs(self):
+        # Sensor cameras used for observations
+        return [
+            CameraConfig(
+                uid="front_cam",
+                pose=sapien.Pose([0.5, 0, 0.4], [0.9239, 0, 0.3827, 0]),
+                width=128,
+                height=128,
+                fov=np.pi / 3,
+                near=0.01,
+                far=100,
+                shader_pack="minimal",
+            ),
+        ]
+
+    @property
+    def _default_human_render_camera_configs(self):
+        # Human render cameras used for rgb_array render mode
+        return CameraConfig(
+            uid="render_camera",
+            pose=sapien.Pose([0.6, 0.7, 0.6], [0.6533, 0.2706, 0.2706, 0.6533]),
+            width=512,
+            height=512,
+            fov=1.0,
+            shader_pack="default",
+        )
+```
+
+---
+
+## Camera observation format
+
+When `obs_mode` includes visual data, observations contain a `sensor_data` dict mapping camera UID to a texture dict, and a `sensor_param` dict with camera intrinsics and extrinsics:
+
+```python
+obs = env.get_obs()
+# obs["sensor_data"]["base_camera"]["rgb"]    shape: (N, H, W, 3)  uint8
+# obs["sensor_data"]["base_camera"]["depth"]  shape: (N, H, W, 1)  int16
+# obs["sensor_param"]["base_camera"]["extrinsic_cv"]  shape: (N, 3, 4)
+# obs["sensor_param"]["base_camera"]["cam2world_gl"]  shape: (N, 4, 4)
+# obs["sensor_param"]["base_camera"]["intrinsic_cv"]  shape: (N, 3, 3)
+```
+
+<Info>
+  Depth values in `int16` are stored in millimeters for the `"minimal"` shader and in millimeters (from the `int16`-cast float position) for the `"default"` shader. A value of `0` indicates no valid depth (beyond the far plane or background).
+</Info>
+
+---
+
+## ShaderConfig
+
+**Location:** `mani_skill.render.shaders.ShaderConfig`
+
+A dataclass for defining custom shader configurations. Used when you need control beyond the named prebuilt packs.
+
+<ResponseField name="shader_pack" type="str">
+  The SAPIEN shader pack directory name (`"minimal"`, `"default"`, or `"rt"`).
+</ResponseField>
+
+<ResponseField name="texture_names" type="dict[str, list[str]]">
+  Maps SAPIEN texture buffer names (e.g. `"Color"`, `"PositionSegmentation"`) to the list of image modality strings they produce (e.g. `["rgb"]`, `["depth", "position", "segmentation"]`).
+</ResponseField>
+
+<ResponseField name="shader_pack_config" type="dict[str, Any]">
+  Shader-specific configuration. For ray-tracing packs: `ray_tracing_samples_per_pixel`, `ray_tracing_path_depth`, `ray_tracing_denoiser`.
+</ResponseField>
+
+<ResponseField name="texture_transforms" type="dict[str, Callable]">
+  Per-texture transform functions that convert raw SAPIEN texture buffers into standard image modality tensors.
+</ResponseField>
+
+All four prebuilt configs (`"minimal"`, `"default"`, `"rt"`, `"rt-med"`, `"rt-fast"`) are available in `mani_skill.render.PREBUILT_SHADER_CONFIGS`.

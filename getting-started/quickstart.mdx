@@ -1,0 +1,299 @@
+---
+title: 'Quickstart'
+description: 'Run your first ManiSkill simulation, explore observation and control modes, and scale to GPU-parallelized environments.'
+keywords: ['quickstart', 'gym.make', 'PickCube', 'GPU simulation', 'observation modes', 'control modes']
+---
+
+ManiSkill is built on top of SAPIEN and provides a standard [Gymnasium](https://gymnasium.farama.org/) interface. This page walks you through running your first simulation, switching between observation and control modes, and scaling up to GPU-parallelized environments.
+
+## Basic example
+
+The simplest way to run a ManiSkill task:
+
+```python
+import gymnasium as gym
+import mani_skill.envs
+
+env = gym.make(
+    "PickCube-v1",  # other tasks: "PushCube-v1", "PegInsertionSide-v1", ...
+    num_envs=1,
+    obs_mode="state",          # also: "state_dict", "rgbd", "pointcloud"
+    control_mode="pd_ee_delta_pose",  # also: "pd_joint_delta_pos"
+    render_mode="human"
+)
+print("Observation space", env.observation_space)
+print("Action space", env.action_space)
+
+obs, _ = env.reset(seed=0)  # seed for determinism
+done = False
+while not done:
+    action = env.action_space.sample()
+    obs, reward, terminated, truncated, info = env.step(action)
+    done = terminated or truncated
+    env.render()  # requires a display
+env.close()
+```
+
+Setting `render_mode="human"` opens the SAPIEN GUI, which lets you interactively explore the scene, pause/play, and teleport objects.
+
+<Note>
+  All data returned by ManiSkill is a batched PyTorch tensor, even with `num_envs=1`. Use `CPUGymWrapper` (shown below) to get unbatched NumPy arrays instead.
+</Note>
+
+## Running from the command line
+
+You can run the same demo without writing any Python:
+
+```bash
+# Run headless (no display required)
+python -m mani_skill.examples.demo_random_action -e PickCube-v1
+
+# Open the GUI with ray-tracing
+python -m mani_skill.examples.demo_random_action -e PickCube-v1 --render-mode="human" --shader="rt-fast"
+```
+
+## CPU vs GPU simulation
+
+Changing `num_envs` to a value greater than 1 automatically activates GPU simulation.
+
+<Tabs>
+  <Tab title="CPU (single environment)">
+    ```python
+    import gymnasium as gym
+    import mani_skill.envs
+
+    env = gym.make(
+        "PickCube-v1",
+        num_envs=1,
+        obs_mode="state",
+        control_mode="pd_joint_delta_pos",
+    )
+
+    obs, _ = env.reset(seed=0)
+    done = False
+    while not done:
+        action = env.action_space.sample()
+        obs, reward, terminated, truncated, info = env.step(action)
+        done = terminated or truncated
+    env.close()
+    ```
+  </Tab>
+  <Tab title="GPU (parallel environments)">
+    ```python
+    import gymnasium as gym
+    import mani_skill.envs
+
+    env = gym.make(
+        "PickCube-v1",
+        num_envs=16,  # triggers GPU simulation
+        obs_mode="state",
+        control_mode="pd_joint_delta_pos",
+    )
+    print(env.observation_space)  # shape is (16, ...)
+    print(env.action_space)       # shape is (16, ...)
+
+    obs, _ = env.reset(seed=0)
+    for i in range(200):
+        action = env.action_space.sample()  # batched
+        obs, reward, terminated, truncated, info = env.step(action)
+        done = terminated | truncated
+        print(f"Obs shape: {obs.shape}, Reward: {reward.shape}, Done: {done.shape}")
+    env.close()
+    ```
+
+    All values returned by `env.step` and `env.reset` are batched PyTorch tensors. With GPU simulation, tensors are on CUDA; with CPU simulation they are on CPU.
+  </Tab>
+</Tabs>
+
+ManiSkill achieves **200,000+ state-based simulation FPS** and **30,000+ RGBD FPS** on a single RTX 4090 with enough parallel environments.
+
+To benchmark on your hardware:
+
+```bash
+python -m mani_skill.examples.benchmarking.gpu_sim --num-envs=1024
+```
+
+## Observation modes
+
+Each task supports multiple observation modes set via `obs_mode` in `gym.make`.
+
+<Tabs>
+  <Tab title="state">
+    Returns ground-truth robot and object state vectors. Fastest mode — no rendering required.
+
+    ```python
+    env = gym.make("PickCube-v1", obs_mode="state", num_envs=1)
+    obs, _ = env.reset()
+    # obs is a flat torch tensor of robot joints, object poses, etc.
+    ```
+  </Tab>
+  <Tab title="rgbd">
+    Returns RGB and depth images from all cameras, plus segmentation masks.
+
+    ```python
+    env = gym.make("PickCube-v1", obs_mode="rgbd", num_envs=1)
+    obs, _ = env.reset()
+    # obs contains image tensors from each camera sensor
+    ```
+
+    To benchmark RGBD collection speed:
+
+    ```bash
+    python -m mani_skill.examples.benchmarking.gpu_sim --num-envs=64 --obs-mode="rgbd"
+    ```
+  </Tab>
+  <Tab title="pointcloud">
+    Returns a point cloud constructed from depth images across all cameras.
+
+    ```python
+    env = gym.make("PickCube-v1", obs_mode="pointcloud", num_envs=1)
+    obs, _ = env.reset()
+    # obs["pointcloud"] contains XYZ + RGB point data
+    ```
+  </Tab>
+</Tabs>
+
+Additional modes: `state_dict` (states as a nested dictionary) and `sensor_data` (raw sensor output without post-processing). See the [Observation concepts page](/concepts/observation) for full details.
+
+## Control modes
+
+Set `control_mode` in `gym.make` to change the robot's action space.
+
+<Tabs>
+  <Tab title="pd_joint_delta_pos">
+    Action space is joint-space delta positions. Suitable for tasks where precise joint control is needed.
+
+    ```python
+    env = gym.make(
+        "PickCube-v1",
+        obs_mode="state",
+        control_mode="pd_joint_delta_pos",
+        num_envs=1,
+    )
+    print(env.action_space)  # Box with shape (num_joints,)
+    ```
+  </Tab>
+  <Tab title="pd_ee_delta_pose">
+    Action space is end-effector delta pose (position + rotation). Suitable for Cartesian-space manipulation.
+
+    ```python
+    env = gym.make(
+        "PickCube-v1",
+        obs_mode="state",
+        control_mode="pd_ee_delta_pose",
+        num_envs=1,
+    )
+    print(env.action_space)  # Box with shape (6,) or (7,) depending on robot
+    ```
+  </Tab>
+</Tabs>
+
+Different controllers can have a significant effect on learning algorithm performance. See the [Controllers page](/concepts/controllers) for the full list and details.
+
+## Standard NumPy interface
+
+By default ManiSkill returns batched PyTorch tensors. To get unbatched NumPy arrays with the standard Gymnasium interface, wrap the environment with `CPUGymWrapper`:
+
+```python
+import gymnasium as gym
+import mani_skill.envs
+from mani_skill.utils.wrappers.gymnasium import CPUGymWrapper
+
+env = gym.make("PickCube-v1", num_envs=1)
+env = CPUGymWrapper(env)  # fully implements the standard Gymnasium Env interface
+
+obs, _ = env.reset()  # obs is a NumPy array, unbatched
+done = False
+while not done:
+    action = env.action_space.sample()
+    obs, reward, terminated, truncated, info = env.step(action)
+    done = terminated or truncated
+env.close()
+```
+
+## Downloading task assets
+
+Some tasks use 3D assets that are not bundled with the Python package. Download them before running those tasks:
+
+```bash
+# Download assets for a specific task
+python -m mani_skill.utils.download_asset "PickCube-v1"
+
+# Download assets for another task, e.g. a scene-manipulation task
+python -m mani_skill.utils.download_asset "ReplicaCAD"
+```
+
+Assets are saved to `~/.maniskill/data` by default. Override with the `MS_ASSET_DIR` environment variable:
+
+```bash
+export MS_ASSET_DIR=/path/to/your/data/directory
+```
+
+If you run a task without its assets downloaded, ManiSkill will prompt you to download them. Suppress the prompt by setting:
+
+```bash
+export MS_SKIP_ASSET_DOWNLOAD_PROMPT=1
+```
+
+## Swapping robot embodiments
+
+Some tasks support multiple robot embodiments. For example, to run `PickCube-v1` with the Fetch mobile manipulator instead of the default Panda arm:
+
+```python
+env = gym.make("PickCube-v1", robot_uids="fetch")
+```
+
+Multi-robot setups are also supported:
+
+```python
+env = gym.make("PickCube-v1", robot_uids=("fetch", "fetch", "panda"))
+```
+
+<Note>
+  Not all tasks support arbitrary robot swapping. Tasks are designed to evaluate specific embodiment configurations.
+</Note>
+
+## Parallel rendering in a single scene
+
+To visualize all parallel environments at once (useful for generating demonstration videos), pass `parallel_in_single_scene=True`:
+
+```python
+import gymnasium as gym
+import mani_skill.envs
+
+env = gym.make(
+    "PickCube-v1",
+    obs_mode="state",
+    control_mode="pd_joint_delta_pos",
+    num_envs=16,
+    parallel_in_single_scene=True,
+    viewer_camera_configs=dict(shader_pack="rt-fast"),
+)
+env.reset()
+while True:
+    env.step(env.action_space.sample())
+    env.render_human()
+```
+
+Save parallel environment videos instead of opening a GUI:
+
+```bash
+python -m mani_skill.examples.benchmarking.gpu_sim --num-envs=64 --save-video
+```
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Reinforcement learning setup" icon="brain" href="/learning/reinforcement-learning">
+    Configure environments for RL and run PPO or SAC baselines.
+  </Card>
+  <Card title="Imitation learning setup" icon="copy" href="/learning/imitation-learning">
+    Collect demonstrations and train Diffusion Policy or BC.
+  </Card>
+  <Card title="Custom tasks" icon="wrench" href="/tutorials/custom-tasks">
+    Build your own tasks using ManiSkill's task creation API.
+  </Card>
+  <Card title="Sim2real" icon="arrow-right-arrow-left" href="/deployment/sim2real">
+    Deploy simulation-trained policies on real robots.
+  </Card>
+</CardGroup>

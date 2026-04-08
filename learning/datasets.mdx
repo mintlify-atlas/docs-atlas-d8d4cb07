@@ -1,0 +1,303 @@
+---
+title: "Datasets"
+description: "Download ManiSkill demonstration datasets and scene assets, replay trajectories to add observations, and load data into PyTorch for training."
+keywords: ["datasets", "demonstrations", "HDF5", "trajectory replay", "ReplicaCAD", "AI2THOR", "RoboCasa", "LeRobot"]
+---
+
+ManiSkill provides demonstration datasets for all supported tasks and scene datasets for large-scale environment generation. Demonstrations are stored in a compressed HDF5 format and can be replayed to generate observations in any supported mode.
+
+## Demonstration datasets
+
+### Downloading demos
+
+Download demonstrations from the [Hugging Face dataset](https://huggingface.co/datasets/haosulab/ManiSkill_Demonstrations) using the built-in download tool:
+
+```bash
+# Download demonstrations for a specific task
+python -m mani_skill.utils.download_demo "PickCube-v1"
+
+# List all available demonstration datasets
+python -m mani_skill.utils.download_demo
+
+# Download all datasets (can be slow)
+python -m mani_skill.utils.download_demo all
+```
+
+Files are saved to `~/.maniskill/demos/<env_id>/` by default.
+
+<Note>
+Downloaded demonstrations are in minimal format — no observation data is stored. Use the trajectory replay tool described below to add observations before training.
+</Note>
+
+### Dataset format
+
+Each HDF5 dataset is named following the pattern:
+
+```
+trajectory.{obs_mode}.{control_mode}.{sim_backend}.h5
+```
+
+For example:
+
+| Filename | Meaning |
+|---|---|
+| `trajectory.h5` | Shorthand for `trajectory.none.pd_joint_pos.physx_cpu.h5` |
+| `trajectory.state.pd_ee_delta_pos.physx_cpu.h5` | State observations, EE delta pose control, CPU sim |
+| `trajectory.rgb.pd_joint_delta_pos.physx_cuda.h5` | RGB observations, joint delta control, GPU sim |
+
+Each `.h5` file is paired with a `.json` metadata file of the same base name.
+
+### Metadata JSON structure
+
+| Field | Description |
+|---|---|
+| `env_info.env_id` | Task ID |
+| `env_info.max_episode_steps` | Maximum episode length |
+| `env_info.env_kwargs` | Arguments to recreate the environment exactly |
+| `episodes[i].episode_id` | Unique episode index |
+| `episodes[i].reset_kwargs` | Arguments to reproduce the episode start state |
+| `episodes[i].control_mode` | Controller used |
+| `episodes[i].elapsed_steps` | Trajectory length |
+| `episodes[i].info` | Final step info dict |
+| `source_type` | One of `"motionplanning"`, `"human"`, or `"rl"` |
+| `source_desc` | Longer description of how data was generated |
+
+<Warning>
+Always check the JSON file to confirm which controller was used. Do not assume `pd_joint_pos` unless the filename or JSON confirms it.
+</Warning>
+
+### HDF5 trajectory structure
+
+Each trajectory is stored under `traj_{episode_id}` (e.g., `traj_0`):
+
+| Key | Shape | Dtype | Description |
+|---|---|---|---|
+| `actions` | `[T, A]` | `float32` | Actions at each timestep |
+| `terminated` | `[T]` | `bool` | Termination signal |
+| `truncated` | `[T]` | `bool` | Truncation signal |
+| `env_states` | `[T+1, ...]` | `float32` | Nested dict of environment states |
+| `success` *(optional)* | `[T]` | `bool` | Per-step success signal |
+| `fail` *(optional)* | `[T]` | `bool` | Per-step failure signal |
+| `obs` *(optional)* | `[T+1, ...]` | varies | Observations (present after replay) |
+
+`env_states` is a nested dictionary. To index into it at a specific timestep:
+
+```python
+import mani_skill.trajectory.utils as trajectory_utils
+
+env_states_list = trajectory_utils.dict_to_list_of_dicts(env_states)
+env_state_at_step_10 = trajectory_utils.index_dict(env_states_list, 10)
+env.set_state_dict(env_state_at_step_10)
+```
+
+### Loading datasets in PyTorch
+
+ManiSkill provides a ready-to-use `ManiSkillTrajectoryDataset` class that loads `.h5` trajectory files into memory:
+
+```python
+from mani_skill.trajectory.datasets import ManiSkillTrajectoryDataset
+from torch.utils.data import DataLoader
+
+dataset = ManiSkillTrajectoryDataset(
+    dataset_file="~/.maniskill/demos/PickCube-v1/trajectory.state.pd_ee_delta_pos.physx_cpu.h5",
+    load_count=100,       # load first 100 trajectories; -1 loads all
+    success_only=True,    # skip trajectories that don't end in success
+    device="cuda",        # move tensors to GPU
+)
+loader = DataLoader(dataset, batch_size=256, shuffle=True)
+
+for batch in loader:
+    obs = batch["obs"]
+    action = batch["action"]
+    # train here
+```
+
+Each item in the dataset is a dictionary with keys: `obs`, `action`, `terminated`, `truncated`, and optionally `reward`, `success`, `fail`.
+
+<Info>
+The `uint16` dtype is used in image observations to conserve disk space. `ManiSkillTrajectoryDataset` automatically casts these to `int32` for compatibility with PyTorch. Modify the source at `mani_skill/trajectory/datasets.py` for more advanced use cases.
+</Info>
+
+## Replaying trajectories
+
+Use the `replay_trajectory` tool to convert raw demonstrations into any desired observation mode, control mode, or simulation backend.
+
+```bash
+# Basic replay — visualize in the GUI
+python -m mani_skill.trajectory.replay_trajectory \
+  --traj-path ~/.maniskill/demos/PickCube-v1/trajectory.h5 --vis
+
+# Save a video of the trajectory
+python -m mani_skill.trajectory.replay_trajectory \
+  --traj-path ~/.maniskill/demos/PickCube-v1/trajectory.h5 --save-video
+
+# See all options
+python -m mani_skill.trajectory.replay_trajectory -h
+```
+
+<Note>
+Both `trajectory.h5` and `trajectory.json` must be in the same directory.
+</Note>
+
+<Warning>
+Some demonstrations are collected in a non-quasi-static way or require high precision (e.g., `PushT-v1`, `PickSingleYCB-v1`). For these tasks, replay with `--use-env-states` to guarantee the observation data exactly matches the original trajectory.
+</Warning>
+
+### Key replay options
+
+| Option | Description |
+|---|---|
+| `--traj-path` | Path to the `.h5` file |
+| `-b`, `--sim-backend` | `physx_cpu` or `physx_cuda` |
+| `-o`, `--obs-mode` | Target observation mode (e.g., `state`, `rgb`, `rgbd`) |
+| `-c`, `--target-control-mode` | Target controller (e.g., `pd_ee_delta_pos`) |
+| `--save-traj` | Save the replayed trajectory to disk |
+| `--save-video` | Save videos |
+| `--use-env-states` | Replay by setting environment states rather than replaying actions |
+| `--use-first-env-state` | Use the first environment state as the start state |
+| `--num-procs` | Number of parallel processes (CPU) or environments (GPU) |
+| `--count` | Number of demonstrations to replay before stopping |
+| `--discard-timeout` | Skip truncated episodes |
+| `--allow-failure` | Include failed episodes in saved output |
+| `--record-rewards` | Include reward data in the saved trajectory |
+| `--reward-mode` | Reward type: `sparse`, `dense`, `normalized_dense`, or `none` |
+| `--shader` | Override renderer: `rt` (ray tracing) or `rt-fast` |
+
+### Common workflows
+
+<AccordionGroup>
+  <Accordion title="Change control mode to end-effector control">
+    ```bash
+    python -m mani_skill.trajectory.replay_trajectory \
+      --traj-path path/to/trajectory.h5 \
+      -c pd_ee_delta_pose -o state \
+      --save-traj
+    ```
+  </Accordion>
+  <Accordion title="Add RGB observations and normalized dense rewards">
+    ```bash
+    python -m mani_skill.trajectory.replay_trajectory \
+      --traj-path path/to/trajectory.h5 \
+      --record-rewards --reward-mode="normalized_dense" -o rgb \
+      --use-env-states \
+      --save-traj
+    ```
+  </Accordion>
+  <Accordion title="Convert CPU-collected demos to GPU simulation">
+    Useful when teleoperation data (collected in CPU sim) needs to be used with GPU simulation training:
+
+    ```bash
+    python -m mani_skill.trajectory.replay_trajectory \
+      --traj-path path/to/trajectory.h5 \
+      --use-first-env-state -b "physx_cuda" \
+      -c pd_joint_delta_pos -o state \
+      --save-traj
+    ```
+  </Accordion>
+  <Accordion title="Generate high-quality videos with ray tracing">
+    ```bash
+    python -m mani_skill.trajectory.replay_trajectory \
+      --traj-path path/to/trajectory.h5 \
+      --use-env-states --shader="rt-fast" \
+      --save-video --allow-failure -o "none"
+    ```
+  </Accordion>
+</AccordionGroup>
+
+### Converting to LeRobot format
+
+ManiSkill can convert HDF5 trajectories to [LeRobot v3.0 dataset format](https://huggingface.co/blog/lerobot-datasets-v3).
+
+<Steps>
+  <Step title="Install dependencies">
+    <CodeGroup>
+      ```bash pyarrow only
+      pip install pyarrow
+      ```
+
+      ```bash full LeRobot
+      pip install lerobot
+      ```
+    </CodeGroup>
+  </Step>
+  <Step title="Convert trajectories">
+    ```bash
+    python -m mani_skill.trajectory.convert_to_lerobot \
+      --traj-path path/to/trajectory.h5 \
+      --output-dir path/to/converted/dataset
+    ```
+
+    With optional settings:
+
+    ```bash
+    python -m mani_skill.trajectory.convert_to_lerobot \
+      --traj-path path/to/trajectory.h5 \
+      --output-dir path/to/converted/dataset \
+      --task-name "Pick up the red cube" \
+      --fps 60 \
+      --image-size 1280x720 \
+      --chunks-size 500 \
+      --robot-type panda
+    ```
+  </Step>
+</Steps>
+
+## Scene datasets
+
+ManiSkill supports large-scale scene datasets for training more general agents and generating synthetic data. Scenes support heterogeneous GPU simulation, where each parallel environment can have different objects, layouts, and textures.
+
+Supported scene datasets:
+
+<CardGroup cols={3}>
+  <Card title="ReplicaCAD" icon="house">
+    High-quality indoor scenes from the AI Habitat project. Small dataset, fast to download.
+  </Card>
+  <Card title="RoboCasa" icon="kitchen-set">
+    Procedurally generated kitchen scenes. Large variety, fast to download.
+  </Card>
+  <Card title="AI2THOR / ArchitecTHOR" icon="building">
+    Large collection of indoor scenes. High scene diversity, slow to download.
+  </Card>
+</CardGroup>
+
+### Downloading scene assets
+
+```bash
+# List all available scene datasets
+python -m mani_skill.utils.download_asset --list "scene"
+
+# Download individual scene datasets
+python -m mani_skill.utils.download_asset ReplicaCAD   # small, fast
+python -m mani_skill.utils.download_asset RoboCasa     # procedurally generated
+python -m mani_skill.utils.download_asset AI2THOR      # large, slow
+```
+
+### Exploring scene datasets
+
+```bash
+# ReplicaCAD — render headless and save video
+python -m mani_skill.examples.demo_random_action \
+  -e "ReplicaCAD_SceneManipulation-v1" \
+  --render-mode="rgb_array" --record-dir="videos"
+
+# ArchitecTHOR — open GUI, sample scene with seed 3
+python -m mani_skill.examples.demo_random_action \
+  -e "ArchitecTHOR_SceneManipulation-v1" --render-mode="human" \
+  -s 3
+
+# RoboCasa — 4 parallel environments with the Fetch robot
+python -m mani_skill.examples.demo_random_action \
+  -e "RoboCasaKitchen-v1" \
+  -n 4 -s 0 1 2 3 \
+  --render-mode="human" -r "fetch"
+```
+
+Pass `-r "none"` to run any scene without a robot agent.
+
+<Info>
+If you use scene datasets in your work, cite ManiSkill3 in addition to the original dataset authors (ReplicaCAD, RoboCasa, or AI2THOR).
+</Info>
+
+<Warning>
+Trainable tasks with defined success/failure conditions and rewards for the large scene datasets are still in development. At the moment the scenes support exploration and data generation but not standard RL or IL benchmarking.
+</Warning>

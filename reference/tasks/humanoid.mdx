@@ -1,0 +1,190 @@
+---
+title: 'Humanoid tasks'
+description: 'Tasks for full-body humanoid robots including Unitree G1 and Unitree H1. Covers balance, pick-and-place, and bi-manual object transport.'
+keywords: ['humanoid', 'unitree', 'g1', 'h1', 'bipedal', 'balance', 'manipulation', 'locomotion']
+---
+
+Humanoid tasks involve robots with two legs and two arms. ManiSkill supports both real-world Unitree robots (G1 and H1) and the MuJoCo humanoid model. The category is still growing — locomotion, whole-body manipulation, and loco-manipulation tasks are in active development.
+
+<Info>
+  All humanoid tasks use full-body robots. Ensure your hardware has sufficient GPU memory when running many parallel environments, as humanoid models have significantly more joints than arm-only robots.
+</Info>
+
+## Supported robots
+
+| Robot UID | Description |
+|---|---|
+| `unitree_g1_simplified_legs` | Unitree G1 full body (simplified leg collision) |
+| `unitree_g1_simplified_upper_body_with_head_camera` | G1 upper body with head-mounted RGB-D camera |
+| `unitree_h1_simplified` | Unitree H1 full body (simplified collision) |
+
+## Loading a humanoid task
+
+```python
+import gymnasium as gym
+import mani_skill.envs
+
+# Unitree G1 place an apple in a bowl
+env = gym.make(
+    "UnitreeG1PlaceAppleInBowl-v1",
+    obs_mode="state",
+    render_mode="rgb_array",
+)
+obs, info = env.reset()
+
+# Standing balance task for H1
+env = gym.make(
+    "UnitreeH1Stand-v1",
+    obs_mode="state",
+    render_mode="rgb_array",
+)
+```
+
+## Task table
+
+| Environment ID | Robot | Dense reward | Sparse reward | Demos | Max steps |
+|---|---|:---:|:---:|:---:|---:|
+| `UnitreeG1PlaceAppleInBowl-v1` | UnitreeG1 (upper body + head cam) | ✓ | ✓ | | 100 |
+| `UnitreeG1Stand-v1` | UnitreeG1 (simplified) | | ✓ | | 1000 |
+| `UnitreeH1Stand-v1` | UnitreeH1 (simplified) | | ✓ | | 1000 |
+| `UnitreeG1TransportBox-v1` | UnitreeG1 (upper body + head cam) | ✓ | ✓ | | 100 |
+
+## Task details
+
+### UnitreeG1PlaceAppleInBowl-v1
+
+<Tabs>
+  <Tab title="Overview">
+    Control the Unitree G1 humanoid robot to grasp an apple with its right arm from a kitchen counter and place it in a bowl positioned to the side.
+
+    **Supported robots:** `unitree_g1_simplified_upper_body_with_head_camera`
+
+    The scene is built around a kitchen counter. The robot is initialized in a standing keyframe pose.
+
+    **Randomizations:**
+    - Bowl XY position on the counter in `[-0.025, 0.025]²`
+    - Apple XY position on the counter in `[-0.025, 0.025]²`
+    - Apple Z-axis rotation to a random angle
+
+    **Success conditions:**
+    - Apple is within 0.05 m of the bowl center
+    - Robot's right hand is outside the bowl and at least 0.125 m above it
+
+    **Goal specification:** 3D position of the bowl.
+
+    **Reward modes:** `normalized_dense`, `dense`, `sparse`, `none`
+  </Tab>
+  <Tab title="Code example">
+    ```python
+    import gymnasium as gym
+    import mani_skill.envs
+
+    env = gym.make(
+        "UnitreeG1PlaceAppleInBowl-v1",
+        obs_mode="state",
+        num_envs=8,
+        render_mode="rgb_array",
+    )
+    obs, info = env.reset()
+    print("Bowl goal position:", obs["extra"]["goal_pos"])
+    env.close()
+    ```
+  </Tab>
+</Tabs>
+
+### UnitreeG1Stand-v1
+
+<Tabs>
+  <Tab title="Overview">
+    Train a Unitree G1 robot to maintain a stable upright standing posture. This is a balance and whole-body control task with no manipulation component.
+
+    **Supported robots:** `unitree_g1_simplified`
+
+    **Randomizations:** None specified; robot starts in default standing configuration.
+
+    **Success / fail:** Episode fails when the robot falls over (detected via `is_fallen()`).
+
+    **Reward modes:** `sparse`, `none`
+
+    <Note>No dense reward is provided. This task is intended for sparse-reward locomotion research or as a prerequisite for more complex whole-body tasks.</Note>
+  </Tab>
+  <Tab title="Code example">
+    ```python
+    import gymnasium as gym
+    import mani_skill.envs
+
+    env = gym.make(
+        "UnitreeG1Stand-v1",
+        obs_mode="state",
+        num_envs=256,
+    )
+    obs, info = env.reset()
+    env.close()
+    ```
+  </Tab>
+</Tabs>
+
+### UnitreeH1Stand-v1
+
+<Tabs>
+  <Tab title="Overview">
+    Train a Unitree H1 robot to maintain a stable upright standing posture. Structurally identical to `UnitreeG1Stand-v1` but uses the H1 morphology.
+
+    **Supported robots:** `unitree_h1_simplified`
+
+    **Success / fail:** Episode fails when the robot falls over.
+
+    **Reward modes:** `sparse`, `none`
+  </Tab>
+  <Tab title="Code example">
+    ```python
+    import gymnasium as gym
+    import mani_skill.envs
+
+    env = gym.make(
+        "UnitreeH1Stand-v1",
+        obs_mode="state",
+        num_envs=256,
+    )
+    obs, info = env.reset()
+    env.close()
+    ```
+  </Tab>
+</Tabs>
+
+### UnitreeG1TransportBox-v1
+
+<Tabs>
+  <Tab title="Overview">
+    The Unitree G1 robot must locate a box on one table, pick it up, carry it across the scene, and place it on a second table. This is a bi-manual transport task requiring whole-body coordination.
+
+    **Supported robots:** `unitree_g1_simplified_upper_body_with_head_camera`
+
+    The robot is initialized in a standing keyframe pose (`standing`) with arm joints pre-positioned for grasping.
+
+    **Randomizations:**
+    - Box XY position randomized in `[-0.05, 0.05] × [0.2, 0.05]`
+    - Box Z-axis rotation randomized in `[0, π/6]`
+
+    **Success:** The box is resting on top of the destination table.
+
+    **Reward modes:** `normalized_dense`, `dense`, `sparse`, `none`
+  </Tab>
+  <Tab title="Code example">
+    ```python
+    import gymnasium as gym
+    import mani_skill.envs
+
+    env = gym.make(
+        "UnitreeG1TransportBox-v1",
+        obs_mode="rgbd",
+        render_mode="rgb_array",
+    )
+    obs, info = env.reset()
+
+    # The robot has a head-mounted camera
+    print("Camera obs keys:", list(obs["sensor_data"].keys()))
+    env.close()
+    ```
+  </Tab>
+</Tabs>

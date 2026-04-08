@@ -1,0 +1,305 @@
+---
+title: 'Real2Sim evaluation'
+description: 'Evaluate real-world robot policies at scale inside ManiSkill digital twin environments — up to 100x faster than physical hardware evaluation.'
+keywords: ['real2sim', 'digital twin', 'policy evaluation', 'bridge dataset', 'greenscreening', 'SIMPLER']
+---
+
+Real2Sim is the inverse of sim2real: instead of taking a simulation-trained policy to a real robot, you take a policy that was trained on or evaluated in the real world and run it inside a simulation digital twin. The primary motivation is evaluation throughput — running thousands of rollouts on physical hardware is slow and expensive, whereas GPU-parallelized simulation can evaluate the same policy at 100x the speed.
+
+<CardGroup cols={2}>
+  <Card title="BaseDigitalTwinEnv" icon="cube" href="#basedigitaltwinenv">
+    Base class for digital twin environments with greenscreening, sensor alignment, and episode management.
+  </Card>
+  <Card title="BridgeData v2 environments" icon="database" href="#bridge-dataset-environments">
+    Pre-built digital twins of the BridgeData v2 real-robot dataset for evaluating manipulation policies.
+  </Card>
+</CardGroup>
+
+## What real2sim means
+
+A policy trained on real-world data observes images and proprioception from a physical robot. To evaluate it in simulation, the simulation environment must produce observations that are statistically similar to real observations at the same scene configurations. Without this alignment, policy success rates measured in simulation will not correlate with real-world performance.
+
+ManiSkill's `BaseDigitalTwinEnv` achieves this alignment through:
+
+- **Calibrated camera placement**: Sensor configs replicate the exact intrinsics and extrinsics of the real camera rig.
+- **System-identified robot parameters**: Joint stiffness, damping, force limits, and control gains are tuned to match real robot dynamics.
+- **Greenscreening**: Real background photographs are composited into rendered frames, keeping the visual distribution close to real data.
+- **Batched GPU evaluation**: Hundreds of environments run in parallel on a single GPU, enabling fast statistical estimates of policy success rate.
+
+## BaseDigitalTwinEnv
+
+`BaseDigitalTwinEnv` (`mani_skill.envs.tasks.digital_twins.base_env`) extends `BaseEnv` with the tooling needed to build accurate digital twins.
+
+### Greenscreening
+
+Greenscreening replaces the simulated background with a real photograph while keeping the robot and task objects rendered in simulation. This is based on the approach introduced in [SIMPLER](https://simpler-env.github.io/).
+
+```python
+from mani_skill.envs.tasks.digital_twins.base_env import BaseDigitalTwinEnv
+
+class MyDigitalTwinEnv(BaseDigitalTwinEnv):
+    def __init__(self, **kwargs):
+        # map camera name to a real background image
+        self.rgb_overlay_paths = {
+            "wrist_camera": "path/to/real_background.png"
+        }
+        super().__init__(**kwargs)
+
+    def _load_scene(self, options: dict):
+        # load robot and objects as usual ...
+        # then exclude them from the greenscreen so they stay rendered in simulation
+        self.remove_object_from_greenscreen(self.agent.robot)
+        self.remove_object_from_greenscreen(self.target_object)
+```
+
+Three overlay modes are available via `rgb_overlay_mode`:
+
+| Mode | Behavior |
+|------|----------|
+| `"background"` | Replace simulation background with the real image; keep foreground objects rendered. |
+| `"debug"` | Blend simulation render and real image at 50% opacity each for visual inspection. |
+| `"none"` | Disable greenscreening entirely. |
+
+### How greenscreening works internally
+
+After each `_get_obs_sensor_data` call, the base class uses segmentation IDs to identify background pixels and replaces them with the corresponding pixels from the preloaded real image:
+
+```python
+# from mani_skill/envs/tasks/digital_twins/base_env.py
+def _green_sceen_rgb(self, rgb, segmentation, overlay_img):
+    actor_seg = segmentation[..., 0]
+    mask = torch.ones_like(actor_seg, dtype=torch.bool)
+    # pixels belonging to foreground objects are excluded from replacement
+    mask[torch.isin(actor_seg, self._segmentation_ids_to_keep)] = 0
+    mask = mask[..., None]
+    rgb = rgb * (~mask) + overlay_img * mask
+    return rgb
+```
+
+<Note>
+Greenscreening requires the observation mode to include both `rgb` and `segmentation`. Use `obs_mode="rgb+segmentation"` when calling `gym.make`.
+</Note>
+
+## Bridge dataset environments
+
+ManiSkill ships pre-built digital twins of the [BridgeData v2](https://rail-berkeley.github.io/bridgedata/) dataset. These environments are used to evaluate open-vocabulary manipulation policies (such as RT-2 or Octo) without running them on physical hardware.
+
+The environments are registered under `mani_skill.envs.tasks.digital_twins.bridge_dataset_eval`.
+
+### Available environments
+
+<CodeGroup>
+
+```python flat table
+import gymnasium as gym
+import mani_skill.envs.tasks.digital_twins.bridge_dataset_eval  # register envs
+
+env = gym.make(
+    "PutCarrotOnPlateInScene-v1",
+    obs_mode="rgb+segmentation",
+    num_envs=64,
+)
+obs, _ = env.reset()
+```
+
+```python sink setup
+import gymnasium as gym
+import mani_skill.envs.tasks.digital_twins.bridge_dataset_eval
+
+env = gym.make(
+    "PutEggplantInBasketScene-v1",
+    obs_mode="rgb+segmentation",
+    num_envs=64,
+    scene_setting="sink",
+)
+obs, _ = env.reset()
+```
+
+</CodeGroup>
+
+### System-identified robot: WidowX250S
+
+The Bridge dataset robot is a WidowX250S arm. The digital twin variant (`WidowX250SBridgeDatasetFlatTable`) uses gains measured from the physical robot:
+
+```python
+# from mani_skill/envs/tasks/digital_twins/bridge_dataset_eval/base_env.py
+arm_stiffness = [
+    1169.7891719504198,
+    730.0,
+    808.4601346394447,
+    1229.1299089624076,
+    1272.2760456418862,
+    1056.3326605132252,
+]
+arm_damping = [
+    330.0,
+    180.0,
+    152.12036565582588,
+    309.6215302722146,
+    201.04998711007383,
+    269.51458932695414,
+]
+arm_force_limit = [200, 200, 100, 100, 100, 100]
+arm_vel_limit = 1.5
+arm_acc_limit = 2.0
+```
+
+The camera is also calibrated to a Logitech C920 with its measured intrinsic matrix:
+
+```python
+intrinsic = np.array(
+    [[623.588, 0, 319.501],
+     [0, 623.588, 239.545],
+     [0, 0, 1]]
+)  # Logitech C920
+```
+
+## Setting up real2sim evaluation
+
+<Steps>
+  <Step title="Download assets">
+    The Bridge dataset evaluation environments require scene meshes and object models. Download them with the ManiSkill asset downloader:
+
+    ```bash
+    python -m mani_skill.utils.download_asset bridge_v2_real2sim_dataset
+    ```
+  </Step>
+  <Step title="Create the environment">
+    Instantiate the digital twin environment with enough parallel environments for statistically significant evaluation:
+
+    ```python
+    import gymnasium as gym
+    import mani_skill.envs.tasks.digital_twins.bridge_dataset_eval
+
+    env = gym.make(
+        "PutCarrotOnPlateInScene-v1",
+        obs_mode="rgb+segmentation",
+        num_envs=100,  # evaluate 100 episodes in parallel
+    )
+    ```
+  </Step>
+  <Step title="Load your policy">
+    Wrap your real-world policy in a callable that accepts batched observations and returns batched actions. Policies trained with the `normalize_action=False` controller config do not need action rescaling.
+
+    ```python
+    import torch
+
+    class RealWorldPolicy:
+        def __init__(self, checkpoint_path):
+            self.model = load_model(checkpoint_path)
+
+        def __call__(self, obs):
+            # obs["rgb"] has shape (num_envs, H, W, 3)
+            with torch.no_grad():
+                return self.model(obs)
+
+    policy = RealWorldPolicy("path/to/checkpoint")
+    ```
+  </Step>
+  <Step title="Run evaluation">
+    Step through episodes and collect success metrics across all parallel environments:
+
+    ```python
+    obs, _ = env.reset()
+    num_envs = env.unwrapped.num_envs
+    success_once = torch.zeros(num_envs, dtype=torch.bool)
+
+    for step in range(env.unwrapped.max_episode_steps):
+        actions = policy(obs)
+        obs, rewards, terminated, truncated, info = env.step(actions)
+        success_once |= info["success"]
+        if terminated.all() or truncated.all():
+            break
+
+    print(f"Success rate: {success_once.float().mean():.3f}")
+    env.close()
+    ```
+  </Step>
+  <Step title="Control episode configurations">
+    Pass `episode_id` in the options dict to fix the object placement and orientation, enabling reproducible comparison across policies:
+
+    ```python
+    # evaluate 50 specific episodes
+    obs, _ = env.reset(
+        options={"episode_id": torch.arange(50)}
+    )
+    ```
+  </Step>
+</Steps>
+
+## Episode configuration
+
+Bridge dataset environments use pre-defined sets of object positions (`xyz_configs`) and orientations (`quat_configs`). During `_initialize_episode`, one position and one orientation are sampled per environment:
+
+```python
+# from mani_skill/envs/tasks/digital_twins/bridge_dataset_eval/base_env.py
+def _initialize_episode(self, env_idx, options):
+    if "episode_id" in options:
+        pos_episode_ids = (
+            options["episode_id"]
+            % (len(self.xyz_configs) * len(self.quat_configs))
+        ) // len(self.quat_configs)
+        quat_episode_ids = options["episode_id"] % len(self.quat_configs)
+    else:
+        pos_episode_ids = torch.randint(0, len(self.xyz_configs), size=(b,))
+        quat_episode_ids = torch.randint(0, len(self.quat_configs), size=(b,))
+    for i, actor in enumerate(self.objs.values()):
+        actor.set_pose(
+            Pose.create_from_pq(
+                p=self.xyz_configs[pos_episode_ids, i],
+                q=self.quat_configs[quat_episode_ids, i],
+            )
+        )
+```
+
+## Success metrics
+
+The evaluation function tracks several sub-task metrics across all parallel environments. These are returned in the `info` dict at every step:
+
+| Key | Type | Description |
+|-----|------|-------------|
+| `success` | `bool (N,)` | Episode-level success: source object placed on target object with contact. |
+| `is_src_obj_grasped` | `bool (N,)` | Whether the source object has been grasped at any point in the episode. |
+| `consecutive_grasp` | `bool (N,)` | Whether the object was grasped for at least 5 consecutive steps. |
+| `src_on_target` | `bool (N,)` | Whether the source object is currently resting on the target object. |
+
+## Building custom digital twin environments
+
+To evaluate a policy on your own robot and task, subclass `BaseDigitalTwinEnv` and implement the standard ManiSkill environment interface. The key additions over a standard task environment are:
+
+1. Set `rgb_overlay_paths` to composite real backgrounds.
+2. Call `remove_object_from_greenscreen` for objects that should remain simulation-rendered.
+3. Calibrate your robot's `_controller_configs` and `_sensor_configs` to match real hardware.
+4. Set `SUPPORTED_OBS_MODES = ["rgb+segmentation"]` so the greenscreening pipeline has access to segmentation data.
+
+```python
+from mani_skill.envs.tasks.digital_twins.base_env import BaseDigitalTwinEnv
+from mani_skill.utils.registration import register_env
+
+@register_env("MyRealTask-v1", max_episode_steps=50)
+class MyRealTaskEnv(BaseDigitalTwinEnv):
+    SUPPORTED_OBS_MODES = ["rgb+segmentation"]
+    SUPPORTED_REWARD_MODES = ["none"]
+
+    def __init__(self, background_image_path=None, **kwargs):
+        if background_image_path:
+            self.rgb_overlay_paths = {"camera": background_image_path}
+        super().__init__(**kwargs)
+
+    def _load_scene(self, options):
+        # load robot and objects ...
+        self.remove_object_from_greenscreen(self.agent.robot)
+        self.remove_object_from_greenscreen(self.target_object)
+
+    def _initialize_episode(self, env_idx, options):
+        # randomize object placement ...
+        pass
+
+    def evaluate(self):
+        # define success criteria ...
+        return {"success": ...}
+```
+
+<Tip>
+Use `sim_freq=500, control_freq=5` for Bridge-style manipulation tasks. Lower control frequency allows more simulation substeps per action, improving contact stability.
+</Tip>

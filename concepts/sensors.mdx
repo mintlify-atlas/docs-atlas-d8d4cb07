@@ -1,0 +1,219 @@
+---
+title: 'Sensors'
+description: 'Camera configuration, shaders, available textures, and runtime sensor overrides in ManiSkill.'
+keywords: ['sensor', 'camera', 'CameraConfig', 'shader', 'rgb', 'depth', 'segmentation', 'rt', 'StereoDepthCamera']
+---
+
+ManiSkill sensors are devices that capture observation data from the simulated environment. Currently the only sensor type is **Camera**. Cameras are rendered using [SAPIEN](https://sapien.ucsd.edu/)'s GPU-accelerated rendering pipeline.
+
+## Camera categories
+
+Every ManiSkill environment defines up to three categories of cameras:
+
+| Category | Key | Purpose |
+|---|---|---|
+| Sensor cameras | `sensor_configs` | Generate policy observations (included in `obs`) |
+| Human render cameras | `human_render_camera_configs` | High-quality video capture for humans; not in `obs` |
+| Viewer camera | `viewer_camera_configs` | GUI application viewport |
+
+## Runtime camera overrides
+
+Pass override dictionaries to `gym.make` to change camera properties at runtime without modifying any environment code.
+
+### Override all cameras in a category
+
+```python
+import gymnasium as gym
+import mani_skill.envs
+
+env = gym.make(
+    "PickCube-v1",
+    sensor_configs=dict(width=320, height=240),
+    human_render_camera_configs=dict(shader_pack="rt"),
+    viewer_camera_configs=dict(fov=1.0),
+)
+```
+
+All cameras in `sensor_configs` will have `width=320` and `height=240`. Human render cameras switch to ray-tracing.
+
+### Override a specific camera by name
+
+```python
+env = gym.make(
+    "PickCube-v1",
+    sensor_configs=dict(camera_0=dict(width=320, height=240)),
+)
+```
+
+Only `camera_0` is affected. All other sensor cameras keep their environment defaults.
+
+## CameraConfig parameters
+
+`CameraConfig` is the dataclass used to define a camera sensor. All fields:
+
+<ParamField path="uid" type="str" required>
+  Unique string identifier for the camera within the environment.
+</ParamField>
+
+<ParamField path="pose" type="Pose" required>
+  Position and orientation of the camera in the scene. In meters and wxyz quaternion convention.
+</ParamField>
+
+<ParamField path="width" type="int" required>
+  Width of the rendered image in pixels.
+</ParamField>
+
+<ParamField path="height" type="int" required>
+  Height of the rendered image in pixels.
+</ParamField>
+
+<ParamField path="fov" type="float">
+  Vertical field of view in radians. Either `fov` or `intrinsic` must be provided, not both.
+</ParamField>
+
+<ParamField path="intrinsic" type="Array">
+  3×3 camera intrinsic matrix. Either `fov` or `intrinsic` must be provided, not both.
+</ParamField>
+
+<ParamField path="near" type="float" default="0.01">
+  Near clipping plane distance in meters. Pixels closer than this distance are invalid.
+</ParamField>
+
+<ParamField path="far" type="float" default="100">
+  Far clipping plane distance in meters. Pixels further than this distance are invalid (depth = 0, w = 0 in point cloud).
+</ParamField>
+
+<ParamField path="shader_pack" type="str" default='"minimal"'>
+  The shader to use for rendering. Options: `"minimal"`, `"default"`, `"rt"`, `"rt-med"`, `"rt-fast"`. See [Shaders and textures](#shaders-and-textures) for details.
+</ParamField>
+
+<ParamField path="shader_config" type="ShaderConfig">
+  A `ShaderConfig` object for fully custom shader configuration. If provided, overrides `shader_pack`.
+</ParamField>
+
+<ParamField path="mount" type="Actor | Link">
+  An `Actor` or `Link` to mount the camera on. When mounted, the camera pose becomes `mount.pose * local_pose`, so the camera moves with the object.
+</ParamField>
+
+<ParamField path="entity_uid" type="str">
+  String UID of an entity to mount on. Used by robot configurations to mount cameras on links by name. Resolved to the corresponding `Link` at environment load time.
+</ParamField>
+
+## Shaders and textures
+
+The shader pack determines which textures the camera can produce and what performance characteristics to expect.
+
+| Shader | Available textures | Description |
+|---|---|---|
+| `minimal` | `rgb`, `depth`, `position`, `segmentation` | Fastest with minimal GPU memory usage. Background is always black. |
+| `default` | `rgb`, `depth`, `position`, `segmentation`, `normal`, `albedo` | Balance between speed and texture availability. |
+| `rt` | `rgb`, `depth`, `position`, `segmentation`, `normal`, `albedo` | Photo-realistic rendering via ray-tracing. Slowest. |
+| `rt-med` | `rgb`, `depth`, `position`, `segmentation`, `normal`, `albedo` | Ray-tracing at lower quality for higher speed. |
+| `rt-fast` | `rgb`, `depth`, `position`, `segmentation`, `normal`, `albedo` | Fastest ray-tracing option with lowest quality. |
+
+### Texture reference
+
+All texture data is returned as a `torch.Tensor`. No normalization is applied unless noted.
+
+| Texture | Shape | dtype | Description |
+|---|---|---|---|
+| `rgb` | `[H, W, 3]` | `torch.uint8` | Red, Green, Blue. Range 0–255. |
+| `depth` | `[H, W, 1]` | `torch.int16` | Depth in millimeters. `0` = beyond far plane. |
+| `position` | `[H, W, 4]` | `torch.int16` | XYZ in millimeters (OpenGL/Blender convention) + segmentation ID in 4th channel. |
+| `segmentation` | `[H, W, 1]` | `torch.int16` | Integer segmentation mask. |
+| `normal` | `[H, W, 3]` | `torch.float32` | Surface normal vector (XYZ components). |
+| `albedo` | `[H, W, 3]` | `torch.uint8` | Diffuse base color. Range 0–255. |
+
+<Tip>
+Use the `minimal` shader (the default) during RL training to maximize FPS. Switch to `rt` or `default` for visualization or dataset collection.
+</Tip>
+
+### Switching shaders at runtime
+
+```python
+# Photo-realistic renders for human-facing video
+env = gym.make(
+    "PickCube-v1",
+    human_render_camera_configs=dict(shader_pack="rt"),
+)
+
+# Lower-quality ray-tracing for faster photo-realistic training data
+env = gym.make(
+    "PickCube-v1",
+    sensor_configs=dict(shader_pack="rt-fast"),
+)
+```
+
+## Accessing additional textures
+
+The `obs_mode` determines which textures are extracted and placed in the observation. To access textures beyond `rgb`, `depth`, and `segmentation`, use the `sensor_data` obs mode and read the raw `Color` and `PositionSegmentation` buffers directly, or request any combination via the `+` syntax:
+
+```python
+# Request normal and albedo textures (requires default or rt shader)
+env = gym.make(
+    "PickCube-v1",
+    obs_mode="rgb+depth+segmentation",
+    sensor_configs=dict(shader_pack="default"),
+)
+```
+
+<Note>
+The `minimal` shader does not produce `normal` or `albedo` data. Switch to `default` or a ray-tracing shader if you need these textures.
+</Note>
+
+## Defining sensors in a custom environment
+
+When building a custom task, define sensor cameras by overriding `_sensor_configs` in your environment class:
+
+```python
+from mani_skill.envs.sapien_env import BaseEnv
+from mani_skill.sensors.camera import CameraConfig
+from mani_skill.utils.structs.pose import Pose
+import sapien
+
+class MyEnv(BaseEnv):
+    @property
+    def _sensor_configs(self):
+        return [
+            CameraConfig(
+                uid="front_camera",
+                pose=Pose(p=[0.5, 0, 0.5], q=[1, 0, 0, 0]),
+                width=128,
+                height=128,
+                fov=1.0,
+                near=0.01,
+                far=10.0,
+                shader_pack="minimal",
+            ),
+        ]
+```
+
+## StereoDepthCamera
+
+`StereoDepthCamera` is an alternative sensor that simulates a stereo depth camera using SAPIEN's `StereoDepthSensor`. It is configured with `StereoDepthCameraConfig`, which extends `CameraConfig` with one additional parameter:
+
+<ParamField path="min_depth" type="float" default="0.05">
+  Minimum valid depth in meters. Points closer than this threshold are marked as invalid.
+</ParamField>
+
+Enable stereo depth for a specific camera at runtime:
+
+```python
+env = gym.make(
+    "PickCube-v1",
+    sensor_configs=dict(camera_0=dict(use_stereo_depth=True)),
+)
+```
+
+Or for all sensor cameras:
+
+```python
+env = gym.make(
+    "PickCube-v1",
+    sensor_configs=dict(use_stereo_depth=True),
+)
+```
+
+<Warning>
+`StereoDepthCamera` requires SAPIEN render system version 3.0 and is not available in all installations.
+</Warning>

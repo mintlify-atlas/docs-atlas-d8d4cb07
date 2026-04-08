@@ -1,0 +1,306 @@
+---
+title: "Imitation learning"
+description: "Download demonstration datasets, replay trajectories, and train Behavior Cloning, Diffusion Policy, ACT, or online IL baselines in ManiSkill."
+keywords: ["imitation learning", "behavior cloning", "diffusion policy", "ACT", "RFCL", "RLPD", "demonstrations"]
+---
+
+ManiSkill supports a wide range of imitation learning and learning-from-demonstrations methods via a unified API. All baseline results are published to the [public Weights & Biases workspace](https://wandb.ai/stonet2000/ManiSkill) where you can filter by algorithm, environment, and observation mode.
+
+## Setup
+
+### Downloading demonstrations
+
+Demonstrations are stored in a compressed format (no observation data, environment states only) to minimize file sizes. Download raw demonstrations for a task using:
+
+```bash
+python -m mani_skill.utils.download_demo "PickCube-v1"
+
+# List all available demonstration datasets
+python -m mani_skill.utils.download_demo
+
+# Download everything (can be slow)
+python -m mani_skill.utils.download_demo all
+```
+
+Files are saved to `~/.maniskill/demos/<env_id>/`.
+
+### Replaying trajectories to generate observation data
+
+Raw demonstrations do not contain observations. Before training, replay the trajectories to add observation data in the format your algorithm expects. For benchmarking imitation learning baselines, use the standardized replay script:
+
+```bash
+# Replay script with fixed settings for all benchmarked tasks
+# https://github.com/haosulab/ManiSkill/blob/main/scripts/data_generation/replay_for_il_baselines.sh
+bash scripts/data_generation/replay_for_il_baselines.sh
+```
+
+<Note>
+Some tasks use GPU simulation for replay (marked with `-b physx_cuda`). If you run out of GPU memory, lower the number of parallel environments with `--num-procs`.
+</Note>
+
+For custom replay settings — such as generating point clouds, changing control modes, or switching simulation backends — see the [datasets](/learning/datasets) page for the full `replay_trajectory` tool reference.
+
+#### Example: replay with a different control mode and observation mode
+
+```bash
+python -m mani_skill.trajectory.replay_trajectory \
+  --traj-path ~/.maniskill/demos/PickCube-v1/motionplanning/trajectory.h5 \
+  --save-traj --target-control-mode pd_joint_delta_pos \
+  --obs-mode state --num-procs 10
+```
+
+## Evaluation
+
+Fair evaluation of IL policies requires the same setup as RL evaluation:
+
+- Partial resets are off (`ignore_terminations=True`) — environments do not reset on success or failure.
+- All environments reconfigure on reset (`reconfiguration_freq=1`) to randomize object geometries.
+- Evaluate on the same simulation backend (CPU or GPU) used to collect the demonstration data.
+
+<Tabs>
+  <Tab title="GPU vectorized">
+    ```python
+    import gymnasium as gym
+    import torch
+    from collections import defaultdict
+    from mani_skill.vector.wrappers.gymnasium import ManiSkillVectorEnv
+
+    env_id = "PushCube-v1"
+    num_eval_envs = 64
+    env_kwargs = dict(obs_mode="state")
+
+    eval_envs = gym.make(env_id, num_envs=num_eval_envs, reconfiguration_freq=1, **env_kwargs)
+    eval_envs = ManiSkillVectorEnv(eval_envs, ignore_terminations=True, record_metrics=True)
+
+    obs, _ = eval_envs.reset(seed=0)
+    eval_metrics = defaultdict(list)
+    for _ in range(400):
+        action = eval_envs.action_space.sample()
+        obs, rew, terminated, truncated, info = eval_envs.step(action)
+        if truncated.any():
+            for k, v in info["final_info"]["episode"].items():
+                eval_metrics[k].append(v.float())
+
+    for k in eval_metrics.keys():
+        print(f"{k}_mean: {torch.mean(torch.stack(eval_metrics[k])).item()}")
+    ```
+  </Tab>
+  <Tab title="CPU vectorized">
+    ```python
+    import gymnasium as gym
+    import numpy as np
+    from collections import defaultdict
+    from mani_skill.utils.wrappers import CPUGymWrapper
+
+    env_id = "PickCube-v1"
+    num_eval_envs = 8
+    env_kwargs = dict(obs_mode="state")
+
+    def cpu_make_env(env_id, env_kwargs=dict()):
+        def thunk():
+            env = gym.make(env_id, reconfiguration_freq=1, **env_kwargs)
+            env = CPUGymWrapper(env, ignore_terminations=True, record_metrics=True)
+            return env
+        return thunk
+
+    vector_cls = gym.vector.SyncVectorEnv if num_eval_envs == 1 \
+        else lambda x: gym.vector.AsyncVectorEnv(x, context="forkserver")
+    eval_envs = vector_cls([cpu_make_env(env_id, env_kwargs) for _ in range(num_eval_envs)])
+
+    obs, _ = eval_envs.reset(seed=0)
+    eval_metrics = defaultdict(list)
+    for _ in range(400):
+        action = eval_envs.action_space.sample()
+        obs, rew, terminated, truncated, info = eval_envs.step(action)
+        if truncated.any():
+            for final_info in info["final_info"]:
+                for k, v in final_info["episode"].items():
+                    eval_metrics[k].append(v)
+
+    for k in eval_metrics.keys():
+        print(f"{k}_mean: {np.mean(eval_metrics[k])}")
+    ```
+  </Tab>
+</Tabs>
+
+The primary metric for IL is `success_once` — whether the task was successful at any point during the episode. This is what is typically reported in research using ManiSkill.
+
+## Common pitfalls
+
+<Warning>
+**Match the simulation backend.** If demonstrations were collected with the PhysX CPU simulation, evaluate your policy on the CPU backend. For highly precise tasks (such as `PushT-v1`), even a 1e-3 difference between backends can change outcomes.
+</Warning>
+
+<Warning>
+**Match the demonstration modality to your algorithm.** Standard Behavior Cloning can imitate neural network or RL-generated demonstrations reasonably well but struggles with multimodal demonstrations (human teleoperation, motion planning). Use Diffusion Policy or ACT for multimodal data. Official ManiSkill datasets document their `source_type` and `source_desc` fields in the trajectory metadata JSON.
+</Warning>
+
+## Baselines
+
+### Behavior cloning baselines
+
+These are supervised learning algorithms that train from demonstrations without any online environment interaction.
+
+| Baseline | Code | Paper |
+|---|---|---|
+| Diffusion Policy (DP) | [Link](https://github.com/haosulab/ManiSkill/blob/main/examples/baselines/diffusion_policy) | [arXiv 2303.04137](https://arxiv.org/abs/2303.04137v4) |
+| Action Chunking Transformer (ACT) | [Link](https://github.com/haosulab/ManiSkill/blob/main/examples/baselines/act) | [arXiv 2304.13705](https://arxiv.org/abs/2304.13705) |
+
+### Online learning from demonstrations baselines
+
+These algorithms combine demonstration data with online environment interaction.
+
+| Baseline | Code | Paper |
+|---|---|---|
+| Reverse Forward Curriculum Learning (RFCL) | [Link](https://github.com/haosulab/ManiSkill/blob/main/examples/baselines/rfcl) | [arXiv 2405.03379](https://arxiv.org/abs/2405.03379) |
+| RL from Prior Data (RLPD) | [Link](https://github.com/haosulab/ManiSkill/blob/main/examples/baselines/rlpd) | [arXiv 2302.02948](https://arxiv.org/abs/2302.02948) |
+
+<Info>
+RFCL uses environment state resets, which is typically a simulation-only feature.
+</Info>
+
+---
+
+### Diffusion Policy
+
+<Steps>
+  <Step title="Create a conda environment and install dependencies">
+    ```bash
+    conda create -n diffusion-policy-ms python=3.9
+    conda activate diffusion-policy-ms
+    cd examples/baselines/diffusion_policy
+    pip install -e .
+    ```
+  </Step>
+  <Step title="Download and replay demonstrations">
+    ```bash
+    python -m mani_skill.utils.download_demo "PickCube-v1"
+    python -m mani_skill.trajectory.replay_trajectory \
+      --traj-path ~/.maniskill/demos/PickCube-v1/motionplanning/trajectory.h5 \
+      --save-traj --target-control-mode pd_ee_delta_pos \
+      --obs-mode state --num-procs 10
+    ```
+  </Step>
+  <Step title="Train on state-based observations">
+    ```bash
+    seed=1
+    demos=100
+    python train.py --env-id PickCube-v1 \
+      --demo-path ~/.maniskill/demos/PickCube-v1/motionplanning/trajectory.state.pd_ee_delta_pos.physx_cpu.h5 \
+      --control-mode "pd_ee_delta_pos" --sim-backend "physx_cpu" \
+      --num-demos ${demos} --max_episode_steps 100 \
+      --total_iters 30000 \
+      --exp-name diffusion_policy-PickCube-v1-state-${demos}_motionplanning_demos-${seed} \
+      --track
+    ```
+  </Step>
+  <Step title="Train on RGB observations">
+    ```bash
+    seed=1
+    demos=100
+    python train_rgbd.py --env-id PickCube-v1 \
+      --demo-path ~/.maniskill/demos/PickCube-v1/motionplanning/trajectory.rgb.pd_ee_delta_pos.physx_cpu.h5 \
+      --control-mode "pd_ee_delta_pos" --sim-backend "physx_cpu" \
+      --num-demos ${demos} --max_episode_steps 100 \
+      --total_iters 30000 --obs-mode "rgb" \
+      --exp-name diffusion_policy-PickCube-v1-rgb-${demos}_motionplanning_demos-${seed} \
+      --track
+    ```
+  </Step>
+</Steps>
+
+<Tip>
+Motion planning and human teleoperated demonstrations can be slow and may exceed `max_episode_steps`. Set `--max-episode-steps` to approximately 2× the mean demonstration length to give the policy enough time to succeed. Pre-tuned values are in `baselines.sh`.
+</Tip>
+
+---
+
+### Action Chunking Transformer (ACT)
+
+<Steps>
+  <Step title="Create a conda environment and install dependencies">
+    ```bash
+    conda create -n act-ms python=3.9
+    conda activate act-ms
+    cd examples/baselines/act
+    pip install -e .
+    ```
+  </Step>
+  <Step title="Download and replay demonstrations">
+    ```bash
+    python -m mani_skill.utils.download_demo "PickCube-v1"
+    python -m mani_skill.trajectory.replay_trajectory \
+      --traj-path ~/.maniskill/demos/PickCube-v1/motionplanning/trajectory.h5 \
+      --save-traj --target-control-mode pd_ee_delta_pos \
+      --obs-mode state --num-procs 10
+    ```
+  </Step>
+  <Step title="Train">
+    ```bash
+    seed=1
+    demos=100
+    python train.py --env-id PickCube-v1 \
+      --demo-path ~/.maniskill/demos/PickCube-v1/motionplanning/trajectory.state.pd_ee_delta_pos.physx_cpu.h5 \
+      --control-mode "pd_ee_delta_pos" --sim-backend "physx_cpu" \
+      --num_demos $demos --max_episode_steps 100 \
+      --total_iters 30000 --log_freq 100 --eval_freq 5000 \
+      --exp-name=act-PickCube-v1-state-${demos}_motionplanning_demos-$seed \
+      --track
+    ```
+  </Step>
+</Steps>
+
+---
+
+### RFCL (Reverse Forward Curriculum Learning)
+
+RFCL learns from sparse rewards with very few demonstrations. It is extremely demonstration-efficient — five demonstrations are typically sufficient.
+
+<Steps>
+  <Step title="Clone the RFCL JAX implementation and install dependencies">
+    ```bash
+    git clone https://github.com/StoneT2000/rfcl.git rfcl_jax
+
+    conda create -n "rfcl" "python==3.9"
+    conda activate rfcl
+    pip install "jax[cuda12_pip]==0.4.28" \
+      -f https://storage.googleapis.com/jax-releases/jax_cuda_releases.html
+    pip install -e rfcl_jax
+    pip install mani_skill torch==2.3.1
+    ```
+  </Step>
+  <Step title="Download and process demonstrations">
+    ```bash
+    python -m mani_skill.utils.download_demo "PickCube-v1"
+
+    env_id="PickCube-v1"
+    python -m mani_skill.trajectory.replay_trajectory \
+      --traj-path ~/.maniskill/demos/${env_id}/motionplanning/trajectory.h5 \
+      --use-first-env-state \
+      -c pd_joint_delta_pos -o state \
+      --save-traj --count 5
+    ```
+  </Step>
+  <Step title="Train (walltime-efficient)">
+    ```bash
+    env_id=PickCube-v1
+    demos=5
+    seed=42
+    XLA_PYTHON_CLIENT_PREALLOCATE=false python train.py configs/base_sac_ms3.yml \
+      logger.exp_name=rfcl-${env_id}-state-${demos}_motionplanning_demos-${seed}-walltime_efficient \
+      logger.wandb=True \
+      seed=${seed} train.num_demos=${demos} train.steps=1_000_000 \
+      env.env_id=${env_id} \
+      train.dataset_path="~/.maniskill/demos/${env_id}/motionplanning/trajectory.state.pd_joint_delta_pos.cpu.h5"
+    ```
+
+    Add `train.train_on_demo_actions=False` to learn from demonstrations without action labels — only environment states are used.
+  </Step>
+  <Step title="Generate demonstrations with a trained policy">
+    ```bash
+    XLA_PYTHON_CLIENT_PREALLOCATE=false python rfcl_jax/scripts/collect_demos.py \
+      exps/path/to/model.jx \
+      num_envs=8 num_episodes=1000
+    ```
+  </Step>
+</Steps>

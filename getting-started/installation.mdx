@@ -1,0 +1,287 @@
+---
+title: 'Installation'
+description: 'Install ManiSkill via pip, set up Vulkan for rendering, and verify your environment.'
+keywords: ['install', 'pip', 'vulkan', 'setup', 'mani_skill']
+---
+
+## Prerequisites
+
+- Python 3.10 or later
+- Linux with an NVIDIA GPU for full GPU simulation and rendering support
+- The Vulkan driver is required for any rendering (including CPU simulation with visual observations)
+
+## Install ManiSkill
+
+<Steps>
+  <Step title="Install the package">
+    Install ManiSkill and a compatible version of PyTorch:
+
+    <CodeGroup>
+      ```bash stable
+      pip install --upgrade mani_skill torch
+      ```
+
+      ```bash nightly
+      # Updated daily with the latest changes
+      pip install mani_skill-nightly torch
+      ```
+    </CodeGroup>
+
+    <Note>
+      State-based simulation works immediately after this step. Rendering requires Vulkan — see the next step.
+    </Note>
+  </Step>
+
+  <Step title="Set up Vulkan (Ubuntu)">
+    Install the Vulkan loader:
+
+    ```bash
+    sudo apt-get install libvulkan1
+    ```
+
+    Verify the installation:
+
+    ```bash
+    sudo apt-get install vulkan-tools
+    vulkaninfo
+    ```
+
+    If `vulkaninfo` runs successfully and shows your GPU, Vulkan is ready. If it fails, check that the following files exist:
+
+    - `/usr/share/vulkan/icd.d/nvidia_icd.json`
+    - `/usr/share/glvnd/egl_vendor.d/10_nvidia.json`
+    - `/etc/vulkan/implicit_layer.d/nvidia_layers.json` *(optional, but required for some GPUs such as A100)*
+
+    If `/usr/share/vulkan/icd.d/nvidia_icd.json` is missing, create it with:
+
+    ```json
+    {
+        "file_format_version": "1.0.0",
+        "ICD": {
+            "library_path": "libGLX_nvidia.so.0",
+            "api_version": "1.2.155"
+        }
+    }
+    ```
+
+    If `/usr/share/glvnd/egl_vendor.d/10_nvidia.json` is missing, try:
+
+    ```bash
+    sudo apt-get install libglvnd-dev
+    ```
+
+    The file should contain:
+
+    ```json
+    {
+        "file_format_version": "1.0.0",
+        "ICD": {
+            "library_path": "libEGL_nvidia.so.0"
+        }
+    }
+    ```
+
+    If `/etc/vulkan/implicit_layer.d/nvidia_layers.json` is missing, create it with:
+
+    ```json
+    {
+        "file_format_version": "1.0.0",
+        "layer": {
+            "name": "VK_LAYER_NV_optimus",
+            "type": "INSTANCE",
+            "library_path": "libGLX_nvidia.so.0",
+            "api_version": "1.2.155",
+            "implementation_version": "1",
+            "description": "NVIDIA Optimus layer",
+            "functions": {
+                "vkGetInstanceProcAddr": "vk_optimusGetInstanceProcAddr",
+                "vkGetDeviceProcAddr": "vk_optimusGetDeviceProcAddr"
+            },
+            "enable_environment": {
+                "__NV_PRIME_RENDER_OFFLOAD": "1"
+            },
+            "disable_environment": {
+                "DISABLE_LAYER_NV_OPTIMUS_1": ""
+            }
+        }
+    }
+    ```
+  </Step>
+
+  <Step title="Verify the installation">
+    Run a quick demo to confirm everything works:
+
+    ```bash
+    # Run an episode of PickCube-v1 with random actions (headless)
+    python -m mani_skill.examples.demo_random_action
+    ```
+
+    This runs at most 50 steps of the `PickCube-v1` rigid-body task. If it completes without errors, your installation is working.
+  </Step>
+
+  <Step title="Configure asset storage (optional)">
+    Many assets and demonstration datasets are not bundled with the package. Set the `MS_ASSET_DIR` environment variable to control where they are saved (default: `~/.maniskill/data`):
+
+    ```bash
+    export MS_ASSET_DIR=/path/to/where/to/save/all/mani_skill_data
+    ```
+
+    To suppress the interactive download prompt when assets are missing:
+
+    ```bash
+    export MS_SKIP_ASSET_DOWNLOAD_PROMPT=1
+    ```
+
+    Add these to your `.bashrc` or `.zshrc` to make them permanent.
+  </Step>
+</Steps>
+
+## Source installation
+
+To install from source (for development or to get unreleased changes):
+
+```bash
+git clone https://github.com/haosulab/ManiSkill.git
+cd ManiSkill
+pip install -e .
+```
+
+## Docker
+
+A pre-built Docker image is available on Docker Hub as `maniskill/base`:
+
+```bash
+docker pull maniskill/base
+
+# Run CPU/GPU simulation
+docker run --rm -it --gpus all --pid host maniskill/base \
+    python -m mani_skill.examples.demo_random_action
+
+# Benchmark GPU simulation
+docker run --rm -it --gpus all --pid host maniskill/base \
+    python -m mani_skill.examples.benchmarking.gpu_sim
+```
+
+<Note>
+  GUI rendering is not available inside Docker containers. Use the `--record-dir` flag in demo scripts to save videos instead.
+</Note>
+
+## macOS
+
+ManiSkill supports macOS for CPU simulation and standard rendering. GPU simulation is not yet available.
+
+Use a Python environment manager (uv or conda) with Python 3.10+:
+
+<CodeGroup>
+  ```bash uv
+  uv venv -p python3.11
+  uv pip install mani_skill-nightly
+  ```
+
+  ```bash conda
+  conda create -n ms3 "python=3.11"
+  conda activate ms3
+  pip install mani_skill-nightly
+  ```
+</CodeGroup>
+
+**Vulkan SDK for macOS**
+
+Download the Vulkan SDK installer (`vulkansdk-macos-1.3.290.0.dmg`) from the [LunarG website](https://sdk.lunarg.com/sdk/download/1.3.290.0/mac/vulkansdk-macos-1.3.290.0.dmg) and run the installer.
+
+After installation, set the required environment variables (replace the path with wherever the SDK was installed):
+
+```bash
+export VULKAN_SDK=~/VulkanSDK/1.3.290.0/macOS
+export PATH=$VULKAN_SDK/bin:$PATH
+export VK_ICD_FILENAMES=$VULKAN_SDK/share/vulkan/icd.d/MoltenVK_icd.json
+export VK_LAYER_PATH=$VULKAN_SDK/share/vulkan/explicit_layer.d
+export DYLD_LIBRARY_PATH=$VULKAN_SDK/lib:$DYLD_LIBRARY_PATH
+```
+
+Add these to your `.zshrc` or `.bashrc` so they load automatically.
+
+Verify the SAPIEN renderer works:
+
+```bash
+python -m sapien.example.hello_world
+```
+
+This should open a GUI with a red cube on a plane.
+
+<Tip>
+  macOS is best suited for local development, debugging, and inference. For rendering-intensive workloads (visual data generation, RL training), a CUDA-capable GPU is strongly recommended.
+</Tip>
+
+## Windows
+
+On Windows, CPU simulation is supported with both NVIDIA and AMD GPUs. GPU simulation is not available. Rendering works with NVIDIA and AMD GPUs, but not under WSL.
+
+<Warning>
+  WSL (Windows Subsystem for Linux) does not support rendering. Run ManiSkill natively on Windows for visual observations.
+</Warning>
+
+## Uninstalling
+
+```bash
+pip uninstall mani-skill
+```
+
+<Note>
+  Compiled cache files and downloaded assets in `~/.maniskill` are not removed by pip. Delete that directory manually for a complete uninstall.
+</Note>
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="RuntimeError: vk::Instance::enumeratePhysicalDevices: ErrorInitializationFailed">
+    The Vulkan driver is not initializing correctly. Try reinstalling it:
+
+    ```bash
+    sudo apt-get install --reinstall libvulkan1
+    ```
+
+    Then verify the ICD JSON files exist at `/usr/share/vulkan/icd.d/nvidia_icd.json` and `/usr/share/glvnd/egl_vendor.d/10_nvidia.json`. Create them manually if missing (see the Vulkan setup step above).
+  </Accordion>
+
+  <Accordion title="Some required Vulkan extension is not present">
+    This means Vulkan loaded but the NVIDIA ICD was not found. CPU resources are still available.
+
+    Check whether `libGLX_nvidia.so.0` is present:
+
+    ```bash
+    ldconfig -p | grep libGLX_nvidia
+    ```
+
+    If nothing is returned, your NVIDIA driver may be missing or incorrectly installed. On Linux, install the `nvidia-driver-xxx` package from your package manager (avoid server variants and `.run` installers).
+  </Accordion>
+
+  <Accordion title="Segmentation fault (core dumped) on import or render">
+    Usually caused by a broken Vulkan driver. Reinstall `libvulkan1` and verify the ICD JSON files. If the issue persists on macOS, the first run of `python -m sapien.example.hello_world` sometimes faults — simply run the command again.
+  </Accordion>
+
+  <Accordion title="Assets not found / download prompt appears">
+    Some tasks require assets not bundled in the Python package. Download them explicitly:
+
+    ```bash
+    python -m mani_skill.utils.download_asset "PickCube-v1"
+    ```
+
+    Or set the skip-prompt variable to suppress interactive prompts:
+
+    ```bash
+    export MS_SKIP_ASSET_DOWNLOAD_PROMPT=1
+    ```
+
+    The default asset directory is `~/.maniskill/data`. Change it with `MS_ASSET_DIR`.
+  </Accordion>
+
+  <Accordion title="GPU simulation not available / CUDA errors">
+    GPU simulation requires Linux with an NVIDIA GPU. It is not supported on Windows, WSL, or macOS.
+
+    If you are on Linux and see CUDA errors, ensure:
+    - `nvidia-smi` shows your GPU
+    - The CUDA toolkit is installed and `nvcc --version` returns a version
+    - Only one CUDA device is visible if running certain workloads: `export CUDA_VISIBLE_DEVICES=0`
+  </Accordion>
+</AccordionGroup>

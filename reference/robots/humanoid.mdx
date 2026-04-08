@@ -1,0 +1,423 @@
+---
+title: 'Humanoids, legged robots, and dexterous hands'
+description: 'Bipedal humanoids, quadruped robots, and dexterous hand models in ManiSkill: Unitree H1, G1, Go2, Stompy, ANYmal C, Allegro, DClaw, TriFingerPro, and Inspire Hand.'
+keywords: ['unitree', 'humanoid', 'quadruped', 'legged', 'anymal', 'stompy', 'allegro', 'dclaw', 'trifingerpro', 'inspire hand', 'dexterous']
+---
+
+# Humanoids, legged robots, and dexterous hands
+
+ManiSkill supports a range of legged and whole-body robot platforms. Unlike fixed-base arms, these robots have `fix_root_link = False`, so the root link is free to move under physics simulation. Controllers for these robots use `balance_passive_force=False` because gravity compensation is not appropriate for freely-moving bodies.
+
+<Note>
+Locomotion control for humanoids and quadrupeds is an active research area. The built-in controllers (`pd_joint_pos`, `pd_joint_delta_pos`) provide low-level joint control. You are responsible for implementing higher-level locomotion policies.
+</Note>
+
+---
+
+## Unitree H1
+
+The H1 is a full-size bipedal humanoid robot from Unitree Robotics. Two variants are registered.
+
+<Tabs>
+  <Tab title="unitree_h1">
+
+**UID:** `unitree_h1`  
+**DOF:** 19  
+**Quality:** B  
+**Source:** [`h1.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/unitree_h1/h1.py)
+
+The full H1 model loaded from `h1.urdf`. The robot stands approximately 0.975 m tall at its resting pose.
+
+**Body joints (19 total):**
+
+| Side | Joints |
+|------|--------|
+| Left leg | `left_hip_yaw_joint`, `left_hip_roll_joint`, `left_hip_pitch_joint`, `left_knee_joint`, `left_ankle_joint` |
+| Right leg | `right_hip_yaw_joint`, `right_hip_roll_joint`, `right_hip_pitch_joint`, `right_knee_joint`, `right_ankle_joint` |
+| Torso | `torso_joint` |
+| Left arm | `left_shoulder_pitch_joint`, `left_shoulder_roll_joint`, `left_shoulder_yaw_joint`, `left_elbow_joint` |
+| Right arm | `right_shoulder_pitch_joint`, `right_shoulder_roll_joint`, `right_shoulder_yaw_joint`, `right_elbow_joint` |
+
+**Controllers:** `pd_joint_pos`, `pd_joint_delta_pos`
+
+```python
+import gymnasium as gym
+import mani_skill.envs
+
+env = gym.make("UnitreeH1Stand-v0", robot_uids="unitree_h1")
+```
+
+  </Tab>
+  <Tab title="unitree_h1_simplified">
+
+**UID:** `unitree_h1_simplified`  
+**DOF:** 19  
+**Quality:** B  
+**Source:** [`h1.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/unitree_h1/h1.py)
+
+The H1 loaded from `h1_simplified.urdf` which uses simplified collision meshes to accelerate GPU simulation.
+
+**Controllers:** `pd_joint_pos`, `pd_joint_delta_pos`
+
+  </Tab>
+</Tabs>
+
+### Standing and falling checks
+
+The `UnitreeH1` class provides helper methods for task reward design:
+
+```python
+agent.is_standing()  # True if torso height is in [0.8, 1.2] m
+agent.is_fallen()    # True if torso height < 0.3 m
+```
+
+---
+
+## Unitree G1
+
+The G1 is a compact bipedal humanoid with articulated hands. Several variants covering different subsets of the kinematic chain are available.
+
+<Tabs>
+  <Tab title="unitree_g1">
+
+**UID:** `unitree_g1`  
+**DOF:** 37  
+**Quality:** B  
+**Source:** [`g1.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/unitree_g1/g1.py)
+
+Full G1 model with both legs, both arms, and articulated hands (7 joints per hand). Stands at approximately 0.755 m.
+
+**Joint groups:**
+
+| Group | Count | Description |
+|-------|-------|-------------|
+| Lower body | 12 | Hip pitch/roll/yaw, knee, ankle pitch/roll (bilateral) |
+| Upper body | 11 | Torso, shoulder pitch/roll/yaw, elbow pitch/roll (bilateral) |
+| Left hand | 7 | `left_zero` through `left_six` joints |
+| Right hand | 7 | `right_zero` through `right_six` joints |
+
+**Controllers:** `pd_joint_pos`, `pd_joint_delta_pos`
+
+```python
+env = gym.make("UnitreeG1Stand-v0", robot_uids="unitree_g1")
+```
+
+  </Tab>
+  <Tab title="unitree_g1_simplified_legs">
+
+**UID:** `unitree_g1_simplified_legs`  
+**DOF:** 37  
+**Quality:** B  
+**Source:** [`g1.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/unitree_g1/g1.py)
+
+G1 with simplified leg collision meshes (`g1_simplified_legs.urdf`) for faster simulation. Joint structure is identical to `unitree_g1`.
+
+**Controllers:** `pd_joint_pos`, `pd_joint_delta_pos`
+
+  </Tab>
+  <Tab title="unitree_g1_simplified_upper_body">
+
+**UID:** `unitree_g1_simplified_upper_body`  
+**DOF:** 25  
+**Quality:** B  
+**Source:** [`g1_upper_body.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/unitree_g1/g1_upper_body.py)
+
+The G1 with legs fixed (`fix_root_link = True`). Only the torso, arms, and hands are controlled (25 DOF). This variant is suitable for bimanual manipulation tasks where locomotion is not needed.
+
+Provides grasp-checking helpers:
+
+```python
+agent.left_hand_is_grasping(object)
+agent.right_hand_is_grasping(object)
+agent.left_hand_dist_to_open_grasp()   # mean absolute finger joint angle
+agent.right_hand_dist_to_open_grasp()
+```
+
+**Controllers:** `pd_joint_delta_pos`, `pd_joint_pos`
+
+  </Tab>
+  <Tab title="unitree_g1_simplified_upper_body_with_head_camera">
+
+**UID:** `unitree_g1_simplified_upper_body_with_head_camera`  
+**DOF:** 25  
+**Quality:** B  
+**Source:** [`g1_upper_body.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/unitree_g1/g1_upper_body.py)
+
+Identical to `unitree_g1_simplified_upper_body` with an additional `head_camera` sensor (128×128, FOV π/2) mounted on `head_link` tilted 30° downward.
+
+**Controllers:** Same as `unitree_g1_simplified_upper_body`
+
+  </Tab>
+  <Tab title="unitree_g1_simplified_upper_body_right_arm">
+
+**UID:** `unitree_g1_simplified_upper_body_right_arm`  
+**DOF:** 11 (right arm + hand only)  
+**Quality:** B  
+**Source:** [`g1_upper_body.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/unitree_g1/g1_upper_body.py)
+
+The G1 upper body with only the right arm controlled (right shoulder roll/yaw, elbow pitch/roll, and 7 finger joints). Remaining joints are passive.
+
+**Controllers:** `pd_joint_pos`, `pd_joint_delta_pos`
+
+  </Tab>
+</Tabs>
+
+---
+
+## Unitree Go2
+
+The Go2 is a quadrupedal robot from Unitree Robotics.
+
+<Tabs>
+  <Tab title="unitree_go2">
+
+**UID:** `unitree_go2`  
+**DOF:** 12 (3 joints per leg: hip, thigh, calf)  
+**Quality:** B  
+**Source:** [`unitree_go2.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/unitree_go/unitree_go2.py)
+
+A 12-DOF quadruped with high-friction foot pads (static/dynamic friction 2.0). Standing pose has the robot at 0.29 m height.
+
+**Controllers:** `pd_joint_delta_pos`, `pd_joint_pos`
+
+```python
+env = gym.make("UnitreeGo2Locomotion-v0", robot_uids="unitree_go2")
+```
+
+  </Tab>
+  <Tab title="unitree_go2_simplified_locomotion">
+
+**UID:** `unitree_go2_simplified_locomotion`  
+**DOF:** 12  
+**Quality:** B  
+**Source:** [`unitree_go2.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/unitree_go/unitree_go2.py)
+
+Go2 with heavily simplified collision meshes (`go2_description_simplified_locomotion.urdf`) for faster locomotion simulation.
+
+**Controllers:** `pd_joint_delta_pos`, `pd_joint_pos`
+
+  </Tab>
+</Tabs>
+
+The `is_fallen` method detects if the body link is in contact with the ground:
+
+```python
+agent.is_fallen()  # True if body net contact force > 1 N
+```
+
+---
+
+## Stompy
+
+**UID:** `stompy`  
+**DOF:** 37  
+**Quality:** C  
+**Source:** [`stompy.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/stompy/stompy.py)
+
+Stompy is an open-source full-size bipedal humanoid robot with two 5-DOF arms and grippers. It has `disable_self_collisions = True` because of complex geometry.
+
+**Cameras:** `head_camera` — 128×128, FOV 1.57 rad, mounted at `link_head_1_head_1`
+
+**Controllers:** `pd_joint_pos`, `pd_joint_delta_pos`
+
+<Warning>
+Stompy has a quality grade of C (conditionally stable). It may require careful initialization and control tuning. It is not used in any built-in ManiSkill tasks.
+</Warning>
+
+---
+
+## ANYmal C
+
+**UID:** `anymal_c`  
+**DOF:** 12 (3 joints per leg: HAA, HFE, KFE)  
+**Quality:** B  
+**Source:** [`anymal_c.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/anymal/anymal_c.py)
+
+The ANYmal C is a quadrupedal robot from ANYbotics. It has 4 legs with 3 joints each (hip abduction/adduction, hip flexion/extension, knee flexion/extension). High-friction foot pads (static/dynamic friction 2.0) are applied to `LF_FOOT`, `LH_FOOT`, `RF_FOOT`, `RH_FOOT`.
+
+<Note>
+The ANYmal C implementation notes that it may not be correctly or efficiently modelled. Non-root links have gravity disabled to emulate a passive-force balance.
+</Note>
+
+**Standing heuristic:** body is considered standing if it is within 20° of upright and the base is more than 0.35 m off the ground.
+
+**Controllers:** `pd_joint_delta_pos`, `pd_joint_pos`
+
+```python
+env = gym.make("ANYmalLocomotion-v0", robot_uids="anymal_c")
+```
+
+---
+
+## Mujoco Humanoid
+
+**UID:** `humanoid`  
+**Quality:** A  
+**Source:** loaded from the standard MuJoCo Humanoid MJCF
+
+The MuJoCo reference humanoid model. Quality A — the only humanoid in ManiSkill with A-grade dynamics.
+
+---
+
+## Dexterous hands
+
+Dexterous hands are high-DOF manipulators typically mounted on a fixed base or floating frame. They are used in in-hand manipulation and dexterous grasping tasks.
+
+### Allegro Hand
+
+<Tabs>
+  <Tab title="allegro_hand_right">
+
+**UID:** `allegro_hand_right`  
+**DOF:** 16 (4 joints per finger × 4 fingers)  
+**Quality:** B  
+**Source:** [`allegro.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/allegro_hand/allegro.py)
+
+The right-hand Allegro Hand with 4 fingers (thumb, index, middle, ring). Each finger has 4 revolute joints. High-friction fingertip pads are applied to the 4 tip links.
+
+**Joint names:** `joint_0.0` through `joint_15.0`  
+**Tip links:** `link_15.0_tip` (thumb), `link_3.0_tip`, `link_7.0_tip`, `link_11.0_tip`
+
+**Proprioception:** includes `palm_pose` and `tip_poses` (4 × 7 pose vectors)
+
+**Controllers:** `pd_joint_delta_pos`, `pd_joint_pos`, `pd_joint_target_delta_pos`
+
+```python
+env = gym.make("AllegroHandCatchUnderarm-v1", robot_uids="allegro_hand_right")
+```
+
+  </Tab>
+  <Tab title="allegro_hand_left">
+
+**UID:** `allegro_hand_left`  
+**DOF:** 16  
+**Quality:** B  
+**Source:** [`allegro.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/allegro_hand/allegro.py)
+
+Mirror of `allegro_hand_right` using the left-hand URDF.
+
+**Controllers:** Same as `allegro_hand_right`
+
+  </Tab>
+  <Tab title="allegro_hand_right_touch">
+
+**UID:** `allegro_hand_right_touch`  
+**DOF:** 16  
+**Quality:** B  
+**Source:** [`allegro_touch.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/allegro_hand/allegro_touch.py)
+
+The right Allegro Hand with touch/tactile sensors on the fingertips.
+
+  </Tab>
+</Tabs>
+
+### DClaw
+
+**UID:** `dclaw`  
+**DOF:** 9 (3 joints per finger × 3 fingers)  
+**Quality:** B  
+**Source:** [`dclaw.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/dclaw/dclaw.py)
+
+The D'Claw is a 3-fingered dexterous gripper from UC Berkeley. Each finger has 3 revolute joints. High-friction tips are applied to `link_f1_3`, `link_f2_3`, `link_f3_3`.
+
+**Joint names:** `joint_f1_0`, `joint_f2_0`, `joint_f3_0`, `joint_f1_1`, `joint_f2_1`, `joint_f3_1`, `joint_f1_2`, `joint_f2_2`, `joint_f3_2`
+
+**Proprioception:** includes `tip_poses` (3 × 7 pose vectors)
+
+**Controllers:** `pd_joint_delta_pos`, `pd_joint_pos`, `pd_joint_target_delta_pos`
+
+```python
+env = gym.make("TurnFaucet-v1", robot_uids="dclaw")
+```
+
+### TriFingerPro
+
+**UID:** `trifingerpro`  
+**DOF:** 9 (3 joints per finger × 3 fingers at 0°, 120°, 240°)  
+**Quality:** B  
+**Source:** [`trifingerpro.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/trifingerpro/trifingerpro.py)
+
+The TriFingerPro is a 3-fingered manipulation platform from the Max Planck Institute. Fingers are arranged at 120° intervals. Each finger has base, upper, and lower joints.
+
+**Tip links:** `finger_tip_link_0`, `finger_tip_link_120`, `finger_tip_link_240`
+
+**Proprioception:** includes `tip_poses` (3 × 7), `tip_velocities` (3 × 3)
+
+**Controllers:** `pd_joint_delta_pos`, `pd_joint_pos`, `pd_joint_target_delta_pos`, `pd_joint_vel`, `pd_joint_pos_vel`, `pd_joint_delta_pos_vel`
+
+### Inspire Hand
+
+The Inspire Hand (RH56DFX-2LR) is a 6-finger-actuated dexterous hand. Controlled joints include the wrist (2 DOF) and 6 finger MCP joints. Passive mimic joints handle the PIP closure.
+
+<Tabs>
+  <Tab title="fixed_inspire_hand_right">
+
+**UID:** `fixed_inspire_hand_right`  
+**DOF:** 8 (2 wrist + 6 finger MCP joints; PIP joints are passive)  
+**Quality:** B  
+**Source:** [`fixed_inspire_hand.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/inspire_hand/fixed_inspire_hand.py)
+
+Fixed-base right Inspire Hand. Controlled joints: `right_hand_wrist_pitch_joint`, `right_hand_wrist_yaw_joint`, and MCP joints for thumb (CMC yaw/pitch), index, middle, ring, pinky.
+
+**Controllers:** `pd_joint_pos`, `pd_joint_delta_pos`
+
+  </Tab>
+  <Tab title="fixed_inspire_hand_left">
+
+**UID:** `fixed_inspire_hand_left`  
+**DOF:** 8  
+**Quality:** B  
+**Source:** [`fixed_inspire_hand.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/inspire_hand/fixed_inspire_hand.py)
+
+Mirror of `fixed_inspire_hand_right` for the left hand.
+
+**Controllers:** `pd_joint_pos`, `pd_joint_delta_pos`
+
+  </Tab>
+  <Tab title="floating_inspire_hand_right">
+
+**UID:** `floating_inspire_hand_right`  
+**Quality:** B  
+**Source:** [`floating_inspire_hand.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/inspire_hand/floating_inspire_hand.py)
+
+Floating-frame (6-DOF free base) right Inspire Hand. Useful for in-hand manipulation benchmarks where the hand pose is controlled directly.
+
+  </Tab>
+  <Tab title="floating_inspire_hand_left">
+
+**UID:** `floating_inspire_hand_left`  
+**Quality:** B  
+**Source:** [`floating_inspire_hand.py`](https://github.com/haosulab/ManiSkill/blob/main/mani_skill/agents/robots/inspire_hand/floating_inspire_hand.py)
+
+Floating-frame left Inspire Hand.
+
+  </Tab>
+</Tabs>
+
+---
+
+## Comparison table
+
+| Robot | `robot_uid` | Type | DOF | Quality |
+|-------|------------|------|-----|---------|
+| Unitree H1 | `unitree_h1` | Biped | 19 | B |
+| Unitree H1 Simplified | `unitree_h1_simplified` | Biped | 19 | B |
+| Unitree G1 | `unitree_g1` | Biped | 37 | B |
+| Unitree G1 Simplified Legs | `unitree_g1_simplified_legs` | Biped | 37 | B |
+| Unitree G1 Upper Body | `unitree_g1_simplified_upper_body` | Biped (fixed legs) | 25 | B |
+| Unitree G1 Upper Body + Camera | `unitree_g1_simplified_upper_body_with_head_camera` | Biped (fixed legs) | 25 | B |
+| Unitree G1 Right Arm | `unitree_g1_simplified_upper_body_right_arm` | Arm only | 11 | B |
+| Unitree Go2 | `unitree_go2` | Quadruped | 12 | B |
+| Unitree Go2 Simplified | `unitree_go2_simplified_locomotion` | Quadruped | 12 | B |
+| Stompy | `stompy` | Biped | 37 | C |
+| ANYmal C | `anymal_c` | Quadruped | 12 | B |
+| Mujoco Humanoid | `humanoid` | Biped | varies | A |
+| Allegro Hand Right | `allegro_hand_right` | Dexterous hand | 16 | B |
+| Allegro Hand Left | `allegro_hand_left` | Dexterous hand | 16 | B |
+| Allegro Hand Right (touch) | `allegro_hand_right_touch` | Dexterous hand | 16 | B |
+| DClaw | `dclaw` | Dexterous hand | 9 | B |
+| TriFingerPro | `trifingerpro` | Dexterous hand | 9 | B |
+| Fixed Inspire Hand Right | `fixed_inspire_hand_right` | Dexterous hand | 8 | B |
+| Fixed Inspire Hand Left | `fixed_inspire_hand_left` | Dexterous hand | 8 | B |
+| Floating Inspire Hand Right | `floating_inspire_hand_right` | Dexterous hand | varies | B |
+| Floating Inspire Hand Left | `floating_inspire_hand_left` | Dexterous hand | varies | B |

@@ -1,0 +1,428 @@
+---
+title: 'Sim2real deployment'
+description: 'Deploy simulation-trained policies to real robots using the Sim2RealEnv wrapper and BaseRealAgent interface.'
+keywords: ['sim2real', 'robot deployment', 'real world', 'policy transfer', 'domain randomization']
+---
+
+Sim2real transfer moves a policy trained entirely in GPU-parallelized simulation onto physical hardware. ManiSkill provides two classes that handle the mechanical alignment between simulation and reality so you can focus on task design and training rather than deployment plumbing.
+
+<CardGroup cols={2}>
+  <Card title="Sim2RealEnv" icon="rotate" href="#sim2realenv-wrapper">
+    Gymnasium-compatible wrapper that mirrors your simulation environment on a real robot, including action space, observation shapes, and applied gym wrappers.
+  </Card>
+  <Card title="BaseRealAgent" icon="robot" href="#baserealAgent-interface">
+    Abstract interface for real robot hardware: motor control, sensor capture, and joint state reading.
+  </Card>
+</CardGroup>
+
+## Sim2real transfer challenges
+
+Moving from simulation to reality introduces several distribution shifts that can break a policy even when it achieves high simulation success rates.
+
+| Challenge | Description |
+|-----------|-------------|
+| **Vision gap** | Simulated images differ in texture, lighting, and shadow from real camera feeds. |
+| **Sensor noise** | Joint velocity measurements (`qvel`) are often inaccurate or unavailable on real hardware. |
+| **Controller mismatch** | Hardware-vendor inverse kinematics implementations can differ from the simulation controller by a small but policy-breaking amount. |
+| **Timing jitter** | Real control loops have variable latency; simulation steps are deterministic. |
+
+ManiSkill's approach is to keep a live CPU simulation running alongside the real robot. The simulation maintains a digital twin of the robot by continuously syncing to the real joint positions. This means that any property computed via forward kinematics — such as tool-center-point pose — is available in the real environment through the same code path as in simulation.
+
+## Sim2RealEnv wrapper
+
+`Sim2RealEnv` (`mani_skill.envs.sim2real_env`) wraps a simulation environment and a `BaseRealAgent` into a standard `gymnasium.Env`. It:
+
+- Copies the action space and observation space directly from the simulation environment, including any gym wrappers you applied during training.
+- Uses the simulation environment's `_get_obs_agent` and `_get_obs_extra` functions verbatim to construct real observations, so there is no divergence between training and deployment observation code.
+- Center-crops and resizes real camera images to match simulation sensor resolution.
+- Enforces timing by sleeping until the next control step when the hardware responds faster than the configured `control_freq`.
+- Validates observation alignment on construction by running one sim reset and one real reset and comparing shapes and dtypes.
+
+<Warning>
+`Sim2RealEnv` requires the simulation environment to use the `physx_cpu` backend. GPU-parallelized simulation backends are not supported during real-world deployment.
+</Warning>
+
+### Basic usage
+
+```python
+import gymnasium as gym
+from mani_skill.envs.sim2real_env import Sim2RealEnv
+
+# build the simulation environment (physx_cpu backend, single env)
+sim_env = gym.make("YourEnvironment-v1", obs_mode="rgb")
+
+# construct your real robot agent (see BaseRealAgent section below)
+real_agent = YourRealAgent(**config)
+
+# create the real-world interface
+real_env = Sim2RealEnv(sim_env=sim_env, agent=real_agent)
+
+# observation shapes are identical between sim and real
+sim_obs, _ = sim_env.reset(seed=0)
+real_obs, _ = real_env.reset(seed=0)
+# real reset prompts: "Press enter if the environment is reset"
+
+done = False
+while not done:
+    action = policy(real_obs)
+    real_obs, reward, terminated, truncated, info = real_env.step(action)
+    done = terminated or truncated
+
+sim_env.close()
+real_env.close()
+```
+
+### Constructor parameters
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `sim_env` | `gym.Env` | required | The simulation environment (wrapped or unwrapped). |
+| `agent` | `BaseRealAgent` | required | Real robot agent instance. |
+| `real_reset_function` | `Callable` | `None` | Custom reset logic. Defaults to resetting the robot to the sampled sim qpos and prompting the user. |
+| `sensor_data_preprocessing_function` | `Callable` | `None` | Custom image preprocessing. Defaults to center-crop + resize to match sim sensor resolution. |
+| `skip_data_checks` | `bool` | `False` | Skip the observation alignment check on construction. |
+| `control_freq` | `int` | `None` | Override the control frequency. Defaults to the simulation environment's `control_freq`. |
+
+### Preserving gym wrappers
+
+Apply the same wrappers you used during training to `sim_env` before passing it to `Sim2RealEnv`. The wrapper stack is automatically threaded through to the real step and reset functions.
+
+```python
+from mani_skill.utils.wrappers.flatten import FlattenRGBDObservationWrapper
+
+sim_env = gym.make("YourEnvironment-v1", obs_mode="rgb")
+sim_env = FlattenRGBDObservationWrapper(sim_env)
+
+real_agent = YourRealAgent(**config)
+real_env = Sim2RealEnv(sim_env=sim_env, agent=real_agent)
+
+sim_obs, _ = sim_env.reset()
+real_obs, _ = real_env.reset()
+
+for k in sim_obs.keys():
+    print(f"{k}: sim {sim_obs[k].shape}, real {real_obs[k].shape}")
+# state: sim torch.Size([1, 13]), real torch.Size([1, 13])
+# rgb:   sim torch.Size([1, 128, 128, 3]), real torch.Size([1, 128, 128, 3])
+```
+
+<Note>
+All outputs from `Sim2RealEnv` are batched tensors with a leading batch dimension of 1, consistent with ManiSkill simulation environments.
+</Note>
+
+### Custom reset logic
+
+The default reset function moves the robot to the joint configuration sampled by the simulation reset, then blocks waiting for you to press Enter. You can override this for fully automated resets.
+
+```python
+def my_reset(env: Sim2RealEnv, seed=None, options=None):
+    env.sim_env.reset(seed=seed, options=options)
+    # move robot to the sampled qpos from simulation
+    env.agent.reset(qpos=env.base_sim_env.agent.robot.qpos.cpu().flatten())
+    # your automated reset logic here (e.g. move to a fixture)
+    robot_arm.go_home()
+
+real_env = Sim2RealEnv(
+    sim_env=sim_env,
+    agent=real_agent,
+    real_reset_function=my_reset,
+)
+```
+
+### How action dispatch works
+
+When `step(action)` is called, `Sim2RealEnv._step_action` runs the simulation controller to compute drive targets without advancing the physics, then forwards those targets to the real hardware:
+
+```python
+# from mani_skill/envs/sim2real_env.py
+def _step_action(self, action):
+    action = common.to_tensor(action)
+    if action.shape == self._orig_single_action_space.shape:
+        action = common.batch(action)
+    self.base_sim_env.agent.set_action(action)
+
+    sim_articulation = self.agent.controller.articulation
+    # enforce control timing
+    if self.last_control_time is None:
+        self.last_control_time = time.perf_counter()
+    else:
+        dt = time.perf_counter() - self.last_control_time
+        if dt < self.control_dt:
+            time.sleep(self.control_dt - dt)
+
+    self.last_control_time = time.perf_counter()
+    if self.agent.controller.sets_target_qpos:
+        self.agent.set_target_qpos(sim_articulation.drive_targets)
+    if self.agent.controller.sets_target_qvel:
+        self.agent.set_target_qvel(sim_articulation.drive_velocities)
+```
+
+The simulation robot is kept in sync with the real robot after every `step` and `reset` call via `set_qpos`, ensuring that forward-kinematics-derived quantities (like TCP pose) remain accurate.
+
+## BaseRealAgent interface
+
+`BaseRealAgent` (`mani_skill.agents.base_real_agent`) is the abstract base class you subclass to expose your robot hardware to `Sim2RealEnv`. All return values must be batched PyTorch tensors with a leading batch dimension.
+
+### Required methods
+
+```python
+from mani_skill.agents.base_real_agent import BaseRealAgent
+from mani_skill.sensors.base_sensor import BaseSensorConfig
+
+class MyRealAgent(BaseRealAgent):
+
+    def start(self):
+        """Turn on motors, initialize cameras, establish hardware connections."""
+        ...
+
+    def stop(self):
+        """Turn off motors, release cameras, close connections."""
+        ...
+
+    def set_target_qpos(self, qpos):
+        """Send joint position targets (radians) to robot hardware.
+        Equivalent to set_drive_targets in simulation.
+        """
+        ...
+
+    def reset(self, qpos):
+        """Move robot safely to given joint configuration at startup."""
+        ...
+
+    def capture_sensor_data(self, sensor_names=None):
+        """Trigger asynchronous sensor capture. Must not block."""
+        ...
+
+    def get_sensor_data(self, sensor_names=None):
+        """Return captured sensor data in ManiSkill camera format:
+        {
+            "camera_name": {
+                "rgb":   torch.uint8  (1, H, W, 3),
+                "depth": torch.int16  (1, H, W, 1),  # millimeters
+            }
+        }
+        """
+        ...
+
+    def get_qpos(self):
+        """Return current joint positions as torch tensor, shape (1, N)."""
+        ...
+```
+
+### Optional methods
+
+```python
+    def set_target_qvel(self, qvel):
+        """Send joint velocity targets (rad/s). Implement if controller uses velocity targets."""
+        ...
+
+    def get_qvel(self):
+        """Return current joint velocities as torch tensor, shape (1, N).
+        Many real robots do not provide accurate velocity measurements;
+        override _get_obs_agent in the sim env to drop qvel from observations if needed.
+        """
+        ...
+
+    def get_sensor_params(self, sensor_names=None):
+        """Return camera intrinsic/extrinsic parameters.
+        Required for point-cloud observation modes.
+        {
+            "camera_name": {
+                "cam2world_gl": [4, 4],   # OpenGL/Blender convention
+                "extrinsic_cv": [4, 4],   # OpenCV convention
+                "intrinsic_cv": [3, 3],   # OpenCV convention
+            }
+        }
+        """
+        return dict()
+```
+
+### Attribute delegation
+
+`BaseRealAgent.__getattr__` delegates to `self._sim_agent` for any attribute not found on the real agent. This allows accessing simulation-derived properties (such as `agent.tcp.pose.raw_pose`) from within the real environment without additional code:
+
+```python
+# from mani_skill/agents/base_real_agent.py
+def __getattr__(self, name):
+    try:
+        return object.__getattribute__(self, name)
+    except AttributeError:
+        if hasattr(self, "_sim_agent") and hasattr(self._sim_agent, name):
+            return getattr(self._sim_agent, name)
+        raise AttributeError(f"{self.__class__.__name__} has no attribute '{name}'")
+```
+
+## Building sim2real compatible environments
+
+An environment is sim2real-compatible when all information returned by `_get_obs_agent` and `_get_obs_extra` is available from real hardware. Privileged simulation-only data such as ground-truth object poses must either be removed or replaced with a perception pipeline.
+
+<Steps>
+  <Step title="Inherit from BaseDigitalTwinEnv">
+    Use `BaseDigitalTwinEnv` instead of `BaseEnv` to gain greenscreening support and digital-twin utilities.
+
+    ```python
+    from mani_skill.envs.tasks.digital_twins.base_env import BaseDigitalTwinEnv
+    from mani_skill.utils.registration import register_env
+
+    @register_env("MyTask-v1", max_episode_steps=100)
+    class MyTaskEnv(BaseDigitalTwinEnv):
+        ...
+    ```
+  </Step>
+  <Step title="Remove qvel if unreliable">
+    The default `_get_obs_agent` includes `qpos` and `qvel`. If your hardware does not provide accurate velocity readings, override the function to drop `qvel`:
+
+    ```python
+    def _get_obs_agent(self):
+        obs = dict(qpos=self.agent.robot.get_qpos())
+        controller_state = self.agent.controller.get_state()
+        if len(controller_state) > 0:
+            obs.update(controller=controller_state)
+        return obs
+    ```
+  </Step>
+  <Step title="Keep _get_obs_extra hardware-safe">
+    Only include observations that the real agent can provide. Avoid object poses, scene geometry, or any simulation-only privileged state in the non-state obs mode:
+
+    ```python
+    def _get_obs_extra(self, info: dict):
+        obs = dict(
+            dist_to_rest_qpos=self.agent.controller._target_qpos[:, :-1]
+                - self.rest_qpos[:-1],
+        )
+        if self.obs_mode_struct.state:
+            # state mode is simulation-only; safe to include privileged info here
+            obs.update(
+                obj_pose=self.cube.pose.raw_pose,
+                tcp_pos=self.agent.tcp_pos,
+            )
+        return obs
+    ```
+  </Step>
+  <Step title="Test observation shapes">
+    Verify the environment produces the expected shapes before writing any agent code:
+
+    ```python
+    import gymnasium as gym
+    import your_env_module
+
+    sim_env = gym.make("MyTask-v1", obs_mode="rgb")
+    obs, _ = sim_env.reset()
+    for k, v in obs.items():
+        print(k, v.shape)
+    sim_env.close()
+    ```
+  </Step>
+</Steps>
+
+## Domain randomization for sim2real transfer
+
+Domain randomization (DR) helps bridge the visual and physical gaps between simulation and reality by exposing the policy to a wide range of simulated conditions during training. `BaseDigitalTwinEnv` environments in ManiSkill use a dataclass-based configuration pattern.
+
+### Configuration dataclass
+
+```python
+from dataclasses import dataclass
+from typing import Optional, Sequence, Union
+import numpy as np
+
+@dataclass
+class MyTaskDomainRandomizationConfig:
+    # robot initial configuration noise
+    initial_qpos_noise_scale: float = 0.02
+
+    # camera pose randomization
+    max_camera_offset: Sequence[float] = (0.025, 0.025, 0.025)
+    camera_target_noise: float = 1e-3
+    camera_view_rot_noise: float = 5e-3
+    camera_fov_noise: float = np.deg2rad(2)
+
+    # lighting
+    randomize_lighting: bool = True
+
+    # robot appearance
+    robot_color: Optional[Union[str, Sequence[float]]] = None
+    # set to "random" to randomize per-link colors each episode
+
+    # object properties
+    cube_half_size_range: Sequence[float] = (0.022 / 2, 0.028 / 2)
+    cube_friction_mean: float = 0.3
+    cube_friction_std: float = 0.05
+    cube_friction_bounds: Sequence[float] = (0.1, 0.5)
+    randomize_cube_color: bool = True
+```
+
+### Randomizing per-episode
+
+Use `self._batched_episode_rng` instead of `torch.rand` or `numpy.random` to ensure that the same seed produces the same episode regardless of how many parallel environments are running:
+
+```python
+def _load_scene(self, options: dict):
+    if self.domain_randomization:
+        half_sizes = self._batched_episode_rng.uniform(
+            low=self.domain_randomization_config.cube_half_size_range[0],
+            high=self.domain_randomization_config.cube_half_size_range[1],
+        )
+        colors = self._batched_episode_rng.uniform(low=0, high=1, size=(3,))
+        frictions = self._batched_episode_rng.normal(
+            self.domain_randomization_config.cube_friction_mean,
+            self.domain_randomization_config.cube_friction_std,
+        ).clip(*self.domain_randomization_config.cube_friction_bounds)
+```
+
+### Camera pose randomization
+
+Sample randomized camera poses each step using the `randomization.camera` utilities:
+
+```python
+import mani_skill.envs.utils.randomization as randomization
+
+def sample_camera_poses(self, n: int):
+    eyes = randomization.camera.make_camera_rectangular_prism(
+        n,
+        scale=self.domain_randomization_config.max_camera_offset,
+        center=self.base_camera_settings["pos"],
+        theta=0,
+        device=self.device,
+    )
+    return randomization.camera.noised_look_at(
+        eyes,
+        target=self.base_camera_settings["target"],
+        look_at_noise=self.domain_randomization_config.camera_target_noise,
+        view_axis_rot_noise=self.domain_randomization_config.camera_view_rot_noise,
+        device=self.device,
+    )
+
+def _before_control_step(self):
+    if self.domain_randomization:
+        self.camera_mount.set_pose(self.sample_camera_poses(n=self.num_envs))
+        if self.gpu_sim_enabled:
+            self.scene._gpu_apply_all()
+```
+
+### Greenscreening
+
+`BaseDigitalTwinEnv` supports overlaying real background images to reduce the visual gap. Provide an `rgb_overlay_paths` dict mapping camera names to image file paths, then exclude the objects that should remain rendered in simulation:
+
+```python
+class MyTaskEnv(BaseDigitalTwinEnv):
+    def __init__(self, greenscreen_overlay_path=None, **kwargs):
+        if greenscreen_overlay_path is not None:
+            self.rgb_overlay_paths = {"base_camera": greenscreen_overlay_path}
+        else:
+            self.rgb_overlay_mode = "none"
+        super().__init__(**kwargs)
+
+    def _load_scene(self, options: dict):
+        # load objects ...
+        # keep robot and target object rendered; greenscreen everything else
+        self.remove_object_from_greenscreen(self.agent.robot)
+        self.remove_object_from_greenscreen(self.cube)
+```
+
+<Tip>
+A complete annotated example is in `mani_skill/envs/tasks/digital_twins/so100_arm/grasp_cube.py`. It demonstrates all of the above patterns in a single task used to train a zero-shot RGB policy for the SO100 robot arm.
+</Tip>
+
+## End-to-end example
+
+The [LeRobot-Sim2Real repository](https://github.com/StoneT2000/lerobot-sim2real/) provides a self-contained tutorial that trains a cube-picking policy with the SO100 arm using visual RL and deploys it zero-shot to the real robot without any real-world data. It uses all the components described on this page.

@@ -1,0 +1,531 @@
+---
+title: 'Environment wrappers'
+description: 'API reference for all ManiSkill environment wrappers.'
+keywords: ['wrappers', 'CPUGymWrapper', 'RecordEpisode', 'FlattenRGBDObservationWrapper', 'ActionRepeatWrapper', 'CachedResetWrapper']
+---
+
+# Environment wrappers
+
+ManiSkill provides a set of `gymnasium.Wrapper` subclasses that transform environment outputs or add recording functionality. All wrappers are importable from `mani_skill.utils.wrappers`.
+
+```python
+from mani_skill.utils.wrappers import (
+    CPUGymWrapper,
+    RecordEpisode,
+    FlattenRGBDObservationWrapper,
+    FlattenObservationWrapper,
+    FlattenActionSpaceWrapper,
+    ActionRepeatWrapper,
+    CachedResetWrapper,
+    FrameStack,
+)
+```
+
+<Note>
+  Most ManiSkill wrappers assume that observations and actions are batched `torch.Tensor` values on the simulation device. Apply `CPUGymWrapper` last when you need standard unbatched NumPy outputs.
+</Note>
+
+---
+
+## CPUGymWrapper
+
+Converts a ManiSkill environment to a standard, unbatched `gymnasium` interface. All outputs from `reset`, `step`, and `render` are converted from batched `torch.Tensor` to unbatched `numpy.ndarray`.
+
+Only valid for single-environment (`num_envs=1`) CPU-backend environments.
+
+**Import:** `mani_skill.utils.wrappers.gymnasium.CPUGymWrapper`
+
+### Constructor
+
+<ParamField path="body.env" type="gym.Env" required>
+  The ManiSkill environment to wrap. Must have `num_envs=1` and not use the GPU sim backend.
+</ParamField>
+
+<ParamField path="body.ignore_terminations" type="bool" default="false">
+  When `True`, `terminated` is forced to `False` on every step, so the episode runs until truncation. Useful for data collection.
+</ParamField>
+
+<ParamField path="body.record_metrics" type="bool" default="false">
+  When `True`, the `info` dict from `step` is augmented with episode-level metrics under `info["episode"]`:
+
+  | Key | Type | Description |
+  |---|---|---|
+  | `return` | `float` | Cumulative episode reward |
+  | `episode_len` | `int` | Number of steps taken |
+  | `reward` | `float` | Average reward per step |
+  | `success_once` | `bool` | `True` if success was achieved at any step |
+  | `fail_once` | `bool` | `True` if failure was triggered at any step |
+  | `success_at_end` | `bool` | Final success state (only when `ignore_terminations=True`) |
+  | `fail_at_end` | `bool` | Final failure state (only when `ignore_terminations=True`) |
+</ParamField>
+
+### Usage
+
+```python
+import gymnasium as gym
+import mani_skill.envs
+from mani_skill.utils.wrappers import CPUGymWrapper
+
+env = gym.make("PickCube-v1", num_envs=1, obs_mode="state")
+env = CPUGymWrapper(env, ignore_terminations=False, record_metrics=True)
+
+obs, info = env.reset()
+# obs is a numpy array, not a batched tensor
+
+for _ in range(200):
+    action = env.action_space.sample()
+    obs, reward, terminated, truncated, info = env.step(action)
+    # All outputs are numpy scalars/arrays
+    if terminated or truncated:
+        obs, info = env.reset()
+        print("Episode return:", info.get("episode", {}).get("return"))
+```
+
+---
+
+## RecordEpisode
+
+Records trajectories and/or videos for episodes. Trajectory data is written to an HDF5 file alongside a JSON metadata file. Videos are written to mp4 files.
+
+Apply this wrapper after all observation-transforming wrappers so that saved observations match what the agent actually sees.
+
+**Import:** `mani_skill.utils.wrappers.record.RecordEpisode`
+
+### HDF5 trajectory format
+
+Each trajectory is stored as `traj_{episode_id}` in the HDF5 file. Each group contains:
+
+| Key | Shape | Dtype | Description |
+|---|---|---|---|
+| `actions` | `[T, A]` | `float32` | Actions taken |
+| `terminated` | `[T]` | `bool` | Termination flags per step |
+| `truncated` | `[T]` | `bool` | Truncation flags per step |
+| `env_states` | `[T+1, ...]` | `float32` | Environment states (dict) |
+| `obs` | `[T+1, ...]` | varies | Observations (optional) |
+| `rewards` | `[T]` | `float32` | Rewards (optional) |
+| `success` | `[T]` | `bool` | Per-step success flag (if task defines success) |
+| `fail` | `[T]` | `bool` | Per-step failure flag (if task defines failure) |
+
+### Constructor
+
+<ParamField path="body.env" type="BaseEnv" required>
+  The environment to wrap.
+</ParamField>
+
+<ParamField path="body.output_dir" type="str" required>
+  Directory where trajectory files and videos will be saved. Created automatically if it does not exist.
+</ParamField>
+
+<ParamField path="body.save_trajectory" type="bool" default="true">
+  Whether to write trajectory data to disk as an HDF5 + JSON file pair.
+</ParamField>
+
+<ParamField path="body.trajectory_name" type="str | None" default="None">
+  Base name for the `.h5` file (without extension). Defaults to a timestamp string `YYYYMMDD_HHMMSS`.
+</ParamField>
+
+<ParamField path="body.save_video" type="bool" default="true">
+  Whether to write episode videos to disk.
+</ParamField>
+
+<ParamField path="body.info_on_video" type="bool" default="false">
+  Whether to overlay reward and info values on each video frame.
+</ParamField>
+
+<ParamField path="body.save_on_reset" type="bool" default="true">
+  When `True`, the previous trajectory (and video) are flushed to disk automatically on each call to `env.reset()`. For GPU-parallelized environments, set `max_steps_per_video` instead.
+</ParamField>
+
+<ParamField path="body.save_video_trigger" type="Callable[[int], bool] | None" default="None">
+  Optional callback that receives the total elapsed steps and returns `True` when video saving should begin. Overrides `save_video` when set.
+</ParamField>
+
+<ParamField path="body.max_steps_per_video" type="int | None" default="None">
+  Maximum number of steps before flushing the video and starting a new one. Required when `save_video=True` and `num_envs > 1`.
+</ParamField>
+
+<ParamField path="body.clean_on_close" type="bool" default="true">
+  When `True`, trajectories are renamed to consecutive IDs and empty trajectories are pruned when `env.close()` is called.
+</ParamField>
+
+<ParamField path="body.record_reward" type="bool" default="true">
+  Whether to include the `rewards` dataset in each trajectory group.
+</ParamField>
+
+<ParamField path="body.record_env_state" type="bool" default="true">
+  Whether to include the `env_states` dataset. Automatically disabled with a warning if the environment's state dictionary is not consistent across resets.
+</ParamField>
+
+<ParamField path="body.video_fps" type="int" default="30">
+  Frames per second for saved videos.
+</ParamField>
+
+<ParamField path="body.render_substeps" type="bool" default="false">
+  When `True`, captures an image after each physics substep (not just each control step), producing smoother videos at the cost of extra rendering time.
+</ParamField>
+
+<ParamField path="body.avoid_overwriting_video" type="bool" default="false">
+  When `True`, increments the video ID until a filename without a conflict is found.
+</ParamField>
+
+<ParamField path="body.source_type" type="str | None" default="None">
+  Short label for the data source written to the JSON metadata (e.g. `"rl"`, `"motionplanning"`, `"human"`).
+</ParamField>
+
+<ParamField path="body.source_desc" type="str | None" default="None">
+  Longer description of how the data was collected, written to the JSON metadata.
+</ParamField>
+
+### Key methods
+
+**`flush_trajectory(verbose=False, ignore_empty_transition=True, env_idxs_to_flush=None, save=True)`**
+Manually flush buffered trajectory data. `env_idxs_to_flush` selects which parallel environments to flush; `None` flushes all.
+
+**`flush_video(name=None, suffix="", verbose=False, ignore_empty_transition=True, save=True)`**
+Manually flush buffered video frames and write the video file.
+
+### Usage
+
+<Tabs>
+  <Tab title="Single environment">
+    ```python
+    import gymnasium as gym
+    import mani_skill.envs
+    from mani_skill.utils.wrappers.record import RecordEpisode
+
+    env = gym.make("PickCube-v1", num_envs=1, render_mode="rgb_array")
+    env = RecordEpisode(
+        env,
+        output_dir="recordings",
+        save_trajectory=True,
+        trajectory_name="demo",
+        save_video=True,
+        video_fps=30,
+    )
+
+    env.reset(seed=0)
+    for _ in range(200):
+        obs, reward, terminated, truncated, info = env.step(env.action_space.sample())
+        if terminated.any() or truncated.any():
+            env.reset()
+
+    env.close()  # flushes and cleans up
+    ```
+  </Tab>
+  <Tab title="Parallel environments">
+    ```python
+    import gymnasium as gym
+    import mani_skill.envs
+    from mani_skill.utils.wrappers.record import RecordEpisode
+
+    N = 4
+    env = gym.make("PickCube-v1", num_envs=N, render_mode="rgb_array")
+    env = RecordEpisode(
+        env,
+        output_dir="recordings",
+        save_trajectory=True,
+        save_video=True,
+        max_steps_per_video=100,  # required for num_envs > 1
+        video_fps=30,
+    )
+
+    env.reset()
+    for _ in range(500):
+        obs, reward, terminated, truncated, info = env.step(env.action_space.sample())
+
+    env.close()
+    ```
+  </Tab>
+</Tabs>
+
+---
+
+## FlattenRGBDObservationWrapper
+
+Concatenates all sensor RGB images into a single tensor and all depth images into another, and flattens all state data into a single vector. The result is a simple observation dictionary with `"state"`, `"rgb"`, and/or `"depth"` keys.
+
+Requires `obs_mode` to include RGB and/or depth textures (e.g. `"rgb+depth"`, `"rgbd"`).
+
+**Import:** `mani_skill.utils.wrappers.flatten.FlattenRGBDObservationWrapper`
+
+### Constructor
+
+<ParamField path="body.env" type="gym.Env" required>
+  The environment to wrap. Must have been created with an `obs_mode` that includes sensor data.
+</ParamField>
+
+<ParamField path="body.rgb" type="bool" default="true">
+  Whether to include RGB images. Automatically disabled if the environment has no RGB texture.
+</ParamField>
+
+<ParamField path="body.depth" type="bool" default="true">
+  Whether to include depth images. Automatically disabled if the environment has no depth texture.
+</ParamField>
+
+<ParamField path="body.state" type="bool" default="true">
+  Whether to include proprioceptive state data.
+</ParamField>
+
+<ParamField path="body.sep_depth" type="bool" default="true">
+  When `True`, RGB and depth are stored under separate `"rgb"` and `"depth"` keys. When `False`, they are concatenated along the channel axis and stored under `"rgbd"`.
+</ParamField>
+
+### Output observation space
+
+| `sep_depth` | Keys | Shapes |
+|---|---|---|
+| `True` | `state`, `rgb`, `depth` | `(N, D)`, `(N, H, W, 3*C)`, `(N, H, W, 1*C)` |
+| `False` | `state`, `rgbd` | `(N, D)`, `(N, H, W, 4*C)` |
+
+Where `C` is the number of cameras.
+
+### Usage
+
+```python
+import gymnasium as gym
+import mani_skill.envs
+from mani_skill.utils.wrappers import FlattenRGBDObservationWrapper
+
+env = gym.make("PickCube-v1", obs_mode="rgb+depth")
+print(env.observation_space)
+# Dict('agent': ..., 'extra': ..., 'sensor_param': ..., 'sensor_data': ...)
+
+env = FlattenRGBDObservationWrapper(env, rgb=True, depth=True, state=True)
+print(env.observation_space)
+# Dict('state': Box(...), 'rgb': Box(...), 'depth': Box(...))
+```
+
+---
+
+## FlattenObservationWrapper
+
+Flattens any nested dictionary observation into a single flat vector. Useful for state-based observations when algorithms expect a 1D input.
+
+**Import:** `mani_skill.utils.wrappers.flatten.FlattenObservationWrapper`
+
+### Constructor
+
+<ParamField path="body.env" type="gym.Env" required>
+  The environment to wrap.
+</ParamField>
+
+### Usage
+
+```python
+import gymnasium as gym
+import mani_skill.envs
+from mani_skill.utils.wrappers import FlattenObservationWrapper
+
+env = gym.make("PickCube-v1", obs_mode="state_dict")
+print(env.observation_space)
+# Dict('agent': Dict(...), 'extra': Dict(...))
+
+env = FlattenObservationWrapper(env)
+print(env.observation_space)
+# Box(-inf, inf, (1, 42), float32)
+```
+
+---
+
+## FlattenActionSpaceWrapper
+
+Flattens a dictionary action space into a single flat array. Used for multi-robot tasks where you want to send a single concatenated action vector.
+
+**Import:** `mani_skill.utils.wrappers.flatten.FlattenActionSpaceWrapper`
+
+### Constructor
+
+<ParamField path="body.env" type="gym.Env" required>
+  The environment to wrap. The underlying action space must be `spaces.Dict`.
+</ParamField>
+
+### Usage
+
+```python
+import gymnasium as gym
+import mani_skill.envs
+from mani_skill.utils.wrappers import FlattenActionSpaceWrapper
+
+env = gym.make("TwoRobotStackCube-v1")
+print(env.action_space)
+# Dict('panda-0': Box(-1.0, 1.0, (8,), float32), 'panda-1': Box(-1.0, 1.0, (8,), float32))
+
+env = FlattenActionSpaceWrapper(env)
+print(env.action_space)
+# Box(-1.0, 1.0, (16,), float32)
+```
+
+---
+
+## ActionRepeatWrapper
+
+Repeats the same action for `repeat` steps each time `env.step()` is called. Rewards are accumulated across the repeated steps. If an environment terminates early, only the valid steps are used.
+
+**Import:** `mani_skill.utils.wrappers.action_repeat.ActionRepeatWrapper`
+
+### Constructor
+
+<ParamField path="body.env" type="BaseEnv" required>
+  The environment to wrap.
+</ParamField>
+
+<ParamField path="body.repeat" type="int" required>
+  Number of times to repeat each action. `repeat=1` is equivalent to no action repeat. `repeat=2` means two physics control steps per `env.step()` call.
+</ParamField>
+
+### Behavior
+
+- For environments that terminate before `repeat` steps, the remaining steps are skipped.
+- Rewards are summed across all valid repeated steps.
+- Observations and info from the last valid step are returned.
+
+### Usage
+
+```python
+import gymnasium as gym
+import mani_skill.envs
+from mani_skill.utils.wrappers import ActionRepeatWrapper
+
+env = gym.make("PickCube-v1", num_envs=1)
+env = ActionRepeatWrapper(env, repeat=4)
+# Each env.step() now runs 4 physics control steps
+```
+
+---
+
+## CachedResetWrapper
+
+Caches a set of environment reset states and samples from that cache during `env.reset()` instead of running the full initialization logic. This dramatically speeds up reset time on GPU-parallelized environments where initialization can be slow.
+
+**Import:** `mani_skill.utils.wrappers.cached_reset.CachedResetWrapper`
+
+### Constructor
+
+<ParamField path="body.env" type="gym.Env" required>
+  The environment to wrap.
+</ParamField>
+
+<ParamField path="body.reset_to_env_states" type="dict | None" default="None">
+  Pre-collected reset states. Must contain:
+  - `"env_states"` (`dict`): environment state dictionaries.
+  - `"obs"` (`dict | torch.Tensor`, optional): corresponding observations. When provided, `get_obs()` is skipped on each cached reset.
+
+  If `None`, the wrapper generates the cache automatically at construction time using `config`.
+</ParamField>
+
+<ParamField path="body.config" type="CachedResetsConfig | dict" default="CachedResetsConfig()">
+  Configuration for automatic cache generation. Accepts a `CachedResetsConfig` dataclass or a dictionary.
+
+  <Expandable title="CachedResetsConfig fields">
+    <ResponseField name="num_resets" type="int | None" default="None">
+      Number of states to cache. Defaults to `num_envs`.
+    </ResponseField>
+    <ResponseField name="device" type="str | torch.device | None" default="None">
+      Device to store cached states on. Defaults to the base environment's device.
+    </ResponseField>
+    <ResponseField name="seed" type="int | None" default="None">
+      Seed used when generating the cache automatically.
+    </ResponseField>
+  </Expandable>
+</ParamField>
+
+### Usage
+
+<Tabs>
+  <Tab title="Auto-generated cache">
+    ```python
+    import gymnasium as gym
+    import mani_skill.envs
+    from mani_skill.utils.wrappers import CachedResetWrapper
+
+    env = gym.make("PickCube-v1", num_envs=16)
+
+    # Cache 256 initial states at construction (slow once, fast forever after)
+    env = CachedResetWrapper(
+        env,
+        config={"num_resets": 256, "seed": 42},
+    )
+
+    # Subsequent resets sample from the cache
+    obs, info = env.reset()
+    ```
+  </Tab>
+  <Tab title="Pre-collected cache">
+    ```python
+    import torch
+    import gymnasium as gym
+    import mani_skill.envs
+    from mani_skill.utils.wrappers import CachedResetWrapper
+
+    env = gym.make("PickCube-v1", num_envs=16)
+
+    # Collect states externally
+    states = {"env_states": collected_states, "obs": collected_obs}
+    env = CachedResetWrapper(env, reset_to_env_states=states)
+    ```
+  </Tab>
+</Tabs>
+
+---
+
+## FrameStack
+
+Stacks the last `num_stack` observations into a single observation. Each observation frame is stacked along a new leading dimension. Supports both flat tensor observations and dictionary observations (in which case each leaf tensor is stacked independently).
+
+**Import:** `mani_skill.utils.wrappers.frame_stack.FrameStack`
+
+### Constructor
+
+<ParamField path="body.env" type="gym.Env" required>
+  The environment to wrap.
+</ParamField>
+
+<ParamField path="body.num_stack" type="int" required>
+  Number of most-recent observations to stack. After `reset`, the buffer is filled with `num_stack` copies of the initial observation.
+</ParamField>
+
+<ParamField path="body.lz4_compress" type="bool" default="false">
+  Reserved for future use. Currently has no effect.
+</ParamField>
+
+### Output shape
+
+For a flat observation of shape `(num_envs, D)`, the stacked output has shape `(num_envs, num_stack, D)`.
+For a dict observation with leaf `(num_envs, D)`, each leaf has shape `(num_envs, num_stack, D)`.
+
+<Note>
+  Partial resets (resetting a subset of parallel environments via `options["env_idx"]`) are **not supported** by `FrameStack`. Attempting a partial reset raises a `RuntimeError`.
+</Note>
+
+### Usage
+
+```python
+import gymnasium as gym
+import mani_skill.envs
+from mani_skill.utils.wrappers import FrameStack
+
+env = gym.make("PickCube-v1", num_envs=4, obs_mode="state")
+env = FrameStack(env, num_stack=4)
+# Observation shape: (4, 4, D) — num_envs × num_stack × obs_dim
+
+obs, info = env.reset()
+print(obs.shape)  # (4, 4, D)
+```
+
+---
+
+## Wrapper stacking order
+
+Apply wrappers in this order for most use cases:
+
+```python
+env = gym.make("PickCube-v1", num_envs=1, obs_mode="rgb+depth", render_mode="rgb_array")
+env = FlattenRGBDObservationWrapper(env)   # transform observations first
+env = ActionRepeatWrapper(env, repeat=2)   # modify action/step behavior
+env = RecordEpisode(env, output_dir="out") # record what the agent sees
+env = CPUGymWrapper(env)                   # convert to numpy last (CPU only)
+```
+
+<Warning>
+  `CPUGymWrapper` must be applied last. Most other wrappers assume batched `torch.Tensor` inputs and outputs.
+</Warning>

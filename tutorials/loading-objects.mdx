@@ -1,0 +1,305 @@
+---
+title: 'Loading objects'
+description: 'Load rigid-body actors, articulated objects, and datasets inside ManiSkill tasks.'
+keywords: ['actor', 'articulation', 'URDF', 'MJCF', 'YCB', 'Partnet Mobility', 'ActorBuilder', 'ManiSkillScene']
+---
+
+The [custom tasks tutorial](/tutorials/custom-tasks) introduced building a task with a simple primitive-shape actor. This tutorial covers how to load a wider variety of objects: custom mesh actors, objects from dataset libraries, and articulated mechanisms defined in URDF or MJCF files.
+
+All loading happens inside `_load_scene`, which runs once during reconfiguration.
+
+## Loading actors
+
+### Primitive shapes via ActorBuilder
+
+Create an `ActorBuilder` from the scene, add collision and visual shapes, set an initial pose, and build.
+
+```python
+import sapien
+from mani_skill.envs.sapien_env import BaseEnv
+
+class MyTaskEnv(BaseEnv):
+    def _load_scene(self, options: dict):
+        builder = self.scene.create_actor_builder()
+
+        # Collision shape — affects physics
+        builder.add_box_collision(half_size=[0.02] * 3)
+
+        # Visual shape — affects rendering only
+        builder.add_box_visual(
+            half_size=[0.02] * 3,
+            material=sapien.render.RenderMaterial(
+                base_color=[1, 0, 0, 1],  # RGBA red
+            ),
+        )
+
+        # Set an initial pose before building to avoid GPU sim instabilities
+        builder.initial_pose = sapien.Pose(p=[0, 0, 0.02], q=[1, 0, 0, 0])
+        self.obj = builder.build(name="cube")
+```
+
+Available primitive collision shapes:
+
+| Method | Description |
+|--------|-------------|
+| `add_box_collision(half_size)` | Axis-aligned box |
+| `add_sphere_collision(radius)` | Sphere |
+| `add_capsule_collision(radius, half_length)` | Capsule |
+| `add_convex_collision_from_file(filename)` | Convex hull from mesh file |
+| `add_nonconvex_collision_from_file(filename)` | Non-convex mesh (static actors only) |
+
+Visual shapes follow the same naming pattern (`add_box_visual`, `add_sphere_visual`, etc.) and accept a `material` argument for color and texture.
+
+### Pre-built complex shapes
+
+ManiSkill provides helper builders for more complex shapes:
+
+```python
+from mani_skill.utils.building import actors
+
+class MyTaskEnv(BaseEnv):
+    def _load_scene(self, options: dict):
+        # Builds a T-shaped object, among other helpers
+        self.obj = actors.build_twocolor_peg(
+            self.scene,
+            length=0.1,
+            width=0.02,
+            color_1=[0, 1, 0, 1],
+            color_2=[0, 0, 1, 1],
+            name="peg",
+        )
+```
+
+Inspect `mani_skill.utils.building.actors` for the full list of available builders.
+
+### Loading from the YCB dataset
+
+ManiSkill can load assets from the [YCB dataset](https://www.ycbbenchmarks.com/) directly:
+
+```python
+from mani_skill.utils.building import actors
+
+class MyTaskEnv(BaseEnv):
+    def _load_scene(self, options: dict):
+        model_id = "002_master_chef_can"  # YCB object ID
+        builder = actors.get_actor_builder(
+            self.scene,
+            id=f"ycb:{model_id}",
+        )
+        builder.initial_pose = sapien.Pose(p=[0, 0, 0.1])
+        self.obj = builder.build(name="ycb_object")
+```
+
+The first time this runs ManiSkill downloads the required assets automatically. After that they are cached locally.
+
+## Actor types
+
+| Build method | Physics type | Notes |
+|---|---|---|
+| `builder.build(name)` | Dynamic | Fully simulated; moves under forces and gravity |
+| `builder.build_kinematic(name)` | Kinematic | Pose-controlled; blocks other objects but ignores forces |
+| `builder.build_static(name)` | Static | Fixed geometry; cheapest in GPU memory. Requires `initial_pose` set before building. |
+
+Once built, every actor is automatically instantiated across all parallel sub-scenes. Batched attributes are available immediately:
+
+```python
+self.obj.pose.p          # shape (N, 3) — positions in all N environments
+self.obj.pose.q          # shape (N, 4) — quaternions in all N environments
+self.obj.linear_velocity # shape (N, 3)
+self.obj.angular_velocity # shape (N, 3)
+```
+
+## Loading articulations
+
+Articulations are kinematic trees of rigid links connected by joints (e.g. doors, drawers, robot arms).
+
+### From the Partnet Mobility dataset
+
+```python
+from mani_skill.utils.building import articulations
+
+class MyTaskEnv(BaseEnv):
+    def _load_scene(self, options: dict):
+        model_id = "1000"  # Partnet Mobility object ID
+        builder = articulations.get_articulation_builder(
+            self.scene,
+            id=f"partnet-mobility:{model_id}",
+        )
+        builder.initial_pose = sapien.Pose(p=[0, 0, 0.5])
+        self.cabinet = builder.build(name="cabinet")
+```
+
+### Via the URDF loader
+
+```python
+class MyTaskEnv(BaseEnv):
+    def _load_scene(self, options: dict):
+        loader = self.scene.create_urdf_loader()
+        result = loader.parse(str(urdf_path))
+        builder = result["articulation_builders"][0]
+        builder.initial_pose = sapien.Pose(p=[0, 0, 0.5])
+        self.arm = builder.build(name="my_arm")
+```
+
+The URDF loader exposes several properties you can set before calling `parse` to customise the loaded articulation:
+
+```python
+loader = self.scene.create_urdf_loader()
+
+loader.set_material(static_friction, dynamic_friction, restitution)
+loader.set_link_material("link_name", static_friction, dynamic_friction, restitution)
+loader.set_link_min_patch_radius("link_name", min_patch_radius)
+loader.set_link_patch_radius("link_name", patch_radius)
+loader.set_density(density)
+loader.set_link_density("link_name", density)
+loader.fix_root_link = True       # fix base in place (default True)
+loader.scale = 1.0                # uniform geometry scale
+loader.load_multiple_collisions_from_file = True  # load decomposed convex hulls
+```
+
+<Note>
+A single articulation in the PhysX backend can have at most **64 links**. Simplify complex URDFs by merging links held together by fixed joints before loading.
+</Note>
+
+### Via the MJCF loader
+
+The MJCF loader mirrors the URDF loader API:
+
+```python
+class MyTaskEnv(BaseEnv):
+    def _load_scene(self, options: dict):
+        loader = self.scene.create_mjcf_loader()
+        builders = loader.parse(str(mjcf_path))
+        articulation_builders = builders["articulation_builders"]
+        actor_builders = builders["actor_builders"]
+```
+
+<Warning>
+Not all MJCF features are supported. Verify the loaded result visually before using it in training. Unsupported features include procedural textures, motor/solver configs, and the `contype`/`conaffinity` attributes.
+</Warning>
+
+### Using the ArticulationBuilder API
+
+For articulations defined in Python rather than a file:
+
+```python
+class MyTaskEnv(BaseEnv):
+    def _load_scene(self, options: dict):
+        builder = self.scene.create_articulation_builder()
+        # Add links and joints using the SAPIEN API
+        # https://sapien-sim.github.io/docs/user_guide/getting_started/create_articulations.html
+```
+
+## Scene builders
+
+Scene builders are reusable compositions of objects (table, floor, robot placement) that can be shared across tasks:
+
+```python
+from mani_skill.utils.building.scene_builders import TableSceneBuilder
+
+class MyTaskEnv(BaseEnv):
+    def _load_scene(self, options: dict):
+        self.table_scene = TableSceneBuilder(env=self)
+        self.table_scene.build()
+        # The table surface is at z = 0; place objects above it
+
+    def _initialize_episode(self, env_idx, options: dict):
+        self.table_scene.initialize(env_idx)
+```
+
+`TableSceneBuilder` creates a table and floor and positions Panda and Fetch robots at sensible default locations.
+
+## Heterogeneous simulation with scene masks
+
+By default every actor is built in every parallel sub-scene. You can restrict an actor to specific sub-scenes with `set_scene_idxs` — useful when you want a different object geometry in each environment:
+
+```python
+from mani_skill.utils.structs import Actor
+
+class MyTaskEnv(BaseEnv):
+    def _load_scene(self, options: dict):
+        model_ids = self._batched_episode_rng.choice(self.all_model_ids)
+        actors = []
+        for i, model_id in enumerate(model_ids):
+            builder = actors.get_actor_builder(self.scene, id=f"ycb:{model_id}")
+            builder.set_scene_idxs([i])   # only in sub-scene i
+            obj = builder.build(name=f"{model_id}-{i}")
+            self.remove_from_state_dict_registry(obj)
+            actors.append(obj)
+
+        # Merge into a single view for reward / observation code
+        self.obj = Actor.merge(actors, name="object")
+        self.add_to_state_dict_registry(self.obj)
+```
+
+<Note>
+`self._batched_episode_rng` ensures the same model IDs are sampled for the same seeds regardless of `num_envs`. Always use it (not `torch.rand`) when sampling per-environment decisions during `_load_scene`.
+</Note>
+
+After merging, the batched interface works as normal:
+
+```python
+self.obj.pose.p  # shape (N, 3) across all environments
+self.obj.pose.q  # shape (N, 4)
+```
+
+Similarly, articulations and links can be merged:
+
+```python
+from mani_skill.utils.structs import Articulation, Link
+
+art = Articulation.merge(articulation_list, name="cabinet")
+art.qpos    # shape (N, max_dof) — padded to the largest DOF in the set
+art.qvel    # shape (N, max_dof)
+
+link = Link.merge(link_list, name="handle")
+link.joint.qpos  # shape (N, 1)
+```
+
+## Reconfiguration frequency
+
+Loading is expensive on the GPU, so by default ManiSkill reconfigures only once. Call `env.reset(options=dict(reconfigure=True))` to force a reconfiguration manually.
+
+For tasks where objects must change across episodes (e.g. picking from a large YCB dataset), set `reconfiguration_freq`:
+
+```python
+class PickSingleYCBEnv(BaseEnv):
+    def __init__(
+        self, *args, num_envs=1,
+        reconfiguration_freq=None, **kwargs
+    ):
+        if reconfiguration_freq is None:
+            # Single-env: reconfigure every reset so objects vary
+            # Multi-env: reconfigure infrequently to keep GPU simulation fast
+            reconfiguration_freq = 1 if num_envs == 1 else 0
+        super().__init__(
+            *args,
+            reconfiguration_freq=reconfiguration_freq,
+            num_envs=num_envs,
+            **kwargs,
+        )
+```
+
+| `reconfiguration_freq` value | Behaviour |
+|---|---|
+| `0` (default) | Reconfigure once on creation, never again |
+| `1` | Reconfigure on every reset |
+| `k > 1` | Reconfigure every `k` resets |
+
+## Contact forces
+
+Query pair-wise contact forces between any two actors or links:
+
+```python
+forces = self.scene.get_pairwise_contact_forces(actor_1, link_2)
+# returns shape (N, 3) — force vector per environment
+```
+
+Query net contact forces on a single object:
+
+```python
+actor.get_net_contact_forces()            # shape (N, 3)
+articulation.get_net_contact_forces(["link_a", "link_b"])  # shape (N, 2, 3)
+```
+
+The API is unified across CPU and GPU backends.

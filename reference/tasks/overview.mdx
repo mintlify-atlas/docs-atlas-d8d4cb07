@@ -1,0 +1,184 @@
+---
+title: 'Tasks overview'
+description: 'Complete catalog of built-in GPU-parallelized tasks in ManiSkill, organized by robot category.'
+keywords: ['tasks', 'environments', 'gym', 'reinforcement learning', 'benchmark']
+---
+
+ManiSkill ships with a large set of built-in rigid-body tasks, all GPU-parallelized and covering a wide range of manipulation challenges. Tasks span table-top grippers, dexterous hands, mobile manipulators, humanoids, locomotion (quadruped and biped), drawing, and classic control environments.
+
+<Note>
+  Soft-body tasks are still in development and will be re-introduced in a future release.
+</Note>
+
+## Loading a task
+
+Every task is registered as a Gymnasium environment. Load one with `gymnasium.make`:
+
+```python
+import gymnasium as gym
+import mani_skill.envs  # registers all built-in environments
+
+env = gym.make("PickCube-v1")
+obs, info = env.reset()
+```
+
+Pass keyword arguments to customize the environment:
+
+```python
+env = gym.make(
+    "PickCube-v1",
+    obs_mode="rgbd",          # observation modality
+    control_mode="pd_joint_delta_pos",  # controller
+    robot_uids="panda",       # robot model
+    num_envs=512,             # parallel instances (GPU sim)
+    render_mode="rgb_array",
+)
+```
+
+## Listing registered environments
+
+Print every environment registered by ManiSkill:
+
+```python
+import gymnasium as gym
+import mani_skill.envs
+
+ids = [
+    env_id
+    for env_id in gym.envs.registry
+    if env_id.startswith(("Pick", "Push", "Stack", "Peg", "Rotate", "Open",
+                          "Unitree", "MS-", "Draw", "Insert", "Place", "Plug",
+                          "Poke", "Pull", "Roll", "Turn", "Two", "Lift",
+                          "Assemble", "Trifinger", "TriFinger", "AnymalC",
+                          "RoboCasa", "FMB", "SO100"))
+]
+print(sorted(ids))
+```
+
+Or list all environments with their metadata:
+
+```python
+from mani_skill.utils.registration import REGISTERED_ENVS
+
+for env_id, spec in REGISTERED_ENVS.items():
+    print(env_id, spec.max_episode_steps)
+```
+
+## Common task parameters
+
+<ParamField path="obs_mode" type="string" default="state">
+  Observation modality. Options: `"state"`, `"state_dict"`, `"rgbd"`, `"rgb"`, `"depth"`, `"pointcloud"`, `"sensor_data"`.
+
+  In `"state"` and `"state_dict"` modes all ground-truth data required to solve the task is provided. Visual modes (`"rgbd"`, `"rgb"`, etc.) omit privileged state that would be unavailable on a real robot.
+</ParamField>
+
+<ParamField path="control_mode" type="string" default="pd_joint_delta_pos">
+  Low-level controller. Common values: `"pd_joint_delta_pos"`, `"pd_ee_delta_pos"`, `"pd_ee_delta_pose"`. Available controllers depend on the robot.
+</ParamField>
+
+<ParamField path="robot_uids" type="string | list[string]" default="panda">
+  Robot model(s) to spawn. Must be one of the `SUPPORTED_ROBOTS` listed for the task. Pass a list for multi-robot environments.
+</ParamField>
+
+<ParamField path="num_envs" type="int" default="1">
+  Number of parallel environment instances. Values greater than 1 require a CUDA-capable GPU.
+</ParamField>
+
+<ParamField path="render_mode" type="string">
+  `"human"` opens an interactive viewer; `"rgb_array"` returns rendered frames from `env.render()`.
+</ParamField>
+
+## Downloading assets and demonstrations
+
+Some tasks require additional assets. Download them before first use:
+
+```bash
+python -m mani_skill.utils.download_asset <env_id>
+```
+
+Download demonstrations for imitation learning or evaluation:
+
+```bash
+python -m mani_skill.utils.download_demo <env_id>
+```
+
+## Task categories
+
+<CardGroup cols={2}>
+  <Card title="Table-top manipulation" icon="hand" href="/reference/tasks/tabletop">
+    Two-finger gripper tasks on a tabletop. Includes 21 environments covering pick-and-place, pushing, stacking, insertion, and tool use. Primary robot: Panda.
+  </Card>
+  <Card title="Dexterous manipulation" icon="hand-fingers-crossed" href="/reference/tasks/dexterous">
+    Multi-finger hand tasks requiring in-hand manipulation and fine motor control. Robots: DClaw, Allegro Hand, TriFingerPro, FloatingAbilityHand.
+  </Card>
+  <Card title="Mobile manipulation" icon="robot" href="/reference/tasks/mobile-manipulation">
+    Tasks combining navigation and manipulation with mobile-base robots. Includes cabinet interaction and kitchen scene tasks. Primary robot: Fetch.
+  </Card>
+  <Card title="Humanoid" icon="person-walking" href="/reference/tasks/humanoid">
+    Tasks for full-body humanoid robots (Unitree G1, Unitree H1). Covers standing balance, pick-and-place, and bi-manual transport.
+  </Card>
+  <Card title="Locomotion & control" icon="gauge" href="/reference/tasks/overview#locomotion-and-control-tasks">
+    Classic control and locomotion tasks: CartPole, Hopper, Ant, and MuJoCo Humanoid variants. Great for benchmarking RL algorithms.
+  </Card>
+  <Card title="Drawing" icon="pen" href="/reference/tasks/overview#drawing-tasks">
+    Panda stick arm drawing tasks: free-form drawing, triangle drawing, and SVG path following.
+  </Card>
+</CardGroup>
+
+## Locomotion and control tasks
+
+Classic control and locomotion benchmarks. These use the `MS-` prefix to distinguish them from standard OpenAI Gym tasks.
+
+| Environment ID | Robot | Max steps |
+|---|---|---:|
+| `MS-CartpoleBalance-v1` | CartPole | 1000 |
+| `MS-CartpoleSwingUp-v1` | CartPole | 1000 |
+| `MS-HopperStand-v1` | Hopper | 600 |
+| `MS-HopperHop-v1` | Hopper | 600 |
+| `MS-AntWalk-v1` | Ant | 1000 |
+| `MS-AntRun-v1` | Ant | 1000 |
+| `MS-HumanoidStand-v1` | MuJoCo Humanoid | 1000 |
+| `MS-HumanoidWalk-v1` | MuJoCo Humanoid | 1000 |
+| `MS-HumanoidRun-v1` | MuJoCo Humanoid | 1000 |
+| `AnymalC-Reach-v1` | ANYmal C | 200 |
+| `AnymalC-Spin-v1` | ANYmal C | 200 |
+| `UnitreeGo2-Reach-v1` | Unitree Go2 | 200 |
+
+```python
+import gymnasium as gym
+import mani_skill.envs
+
+env = gym.make("MS-AntWalk-v1", num_envs=512, obs_mode="state")
+obs, info = env.reset()
+```
+
+## Drawing tasks
+
+Tasks where the Panda robot (with a stick end-effector) draws shapes on a 2D canvas.
+
+| Environment ID | Max steps |
+|---|---:|
+| `TableTopFreeDraw-v1` | 1000 |
+| `DrawTriangle-v1` | 300 |
+| `DrawSVG-v1` | 500 |
+
+```python
+import gymnasium as gym
+import mani_skill.envs
+
+env = gym.make("DrawTriangle-v1", obs_mode="state")
+obs, info = env.reset()
+```
+
+## Task metadata
+
+Each task in these sections is documented with a **task card** covering:
+
+- **Task description** — what the robot must accomplish
+- **Supported robots** — which `robot_uids` values are accepted
+- **Randomizations** — which scene elements are randomized each episode
+- **Success / fail conditions** — the termination criteria
+- **Goal specification** — how the goal is communicated in observations
+- **Dense reward** — whether a shaped reward signal is provided
+- **Demonstrations** — whether teleoperated demonstrations are available
+- **Asset download** — whether external assets must be downloaded first

@@ -1,0 +1,319 @@
+---
+title: 'Table-top manipulation tasks'
+description: 'Two-finger gripper tasks situated on a tabletop, covering pick-and-place, pushing, stacking, insertion, and tool use.'
+keywords: ['tabletop', 'pick', 'place', 'push', 'stack', 'panda', 'gripper', 'manipulation']
+---
+
+Table-top tasks place a two-finger gripper arm on a surface and ask it to manipulate rigid objects. They are the most comprehensive category, with 21 environments ranging from simple pick-and-place to multi-step assembly and collaborative two-robot scenarios.
+
+The primary robot is the Franka Panda. Many environments also support Fetch, XArm6Robotiq, SO-100, and WidowXAI.
+
+## Loading a table-top task
+
+```python
+import gymnasium as gym
+import mani_skill.envs
+
+# Basic usage – Panda robot, state observations
+env = gym.make("PickCube-v1", render_mode="rgb_array")
+obs, info = env.reset()
+
+# GPU-parallelized with visual observations
+env = gym.make(
+    "StackCube-v1",
+    num_envs=512,
+    obs_mode="rgbd",
+    control_mode="pd_ee_delta_pose",
+    robot_uids="panda",
+)
+```
+
+<Tip>
+  For GPU simulation with many parallel environments, use at least 128 environments when training on tasks that randomize object geometry (e.g. `PickSingleYCB-v1`) to sample diverse object instances without reconfiguration.
+</Tip>
+
+## Task table
+
+| Environment ID | Dense reward | Sparse reward | Demos | Max steps |
+|---|:---:|:---:|:---:|---:|
+| `AssemblingKits-v1` | | ✓ | | 200 |
+| `LiftPegUpright-v1` | ✓ | ✓ | ✓ | 50 |
+| `PegInsertionSide-v1` | ✓ | ✓ | ✓ | 100 |
+| `PickClutterYCB-v1` | | | | 100 |
+| `PickCube-v1` | ✓ | ✓ | ✓ | 50 |
+| `PickCubeSO100-v1` | ✓ | ✓ | | 50 |
+| `PickCubeWidowXAI-v1` | ✓ | ✓ | | 50 |
+| `PickSingleYCB-v1` | ✓ | ✓ | | 50 |
+| `PlaceSphere-v1` | ✓ | ✓ | | 50 |
+| `PlugCharger-v1` | | ✓ | ✓ | 200 |
+| `PokeCube-v1` | ✓ | ✓ | ✓ | 50 |
+| `PullCube-v1` | ✓ | ✓ | ✓ | 50 |
+| `PullCubeTool-v1` | ✓ | ✓ | ✓ | 100 |
+| `PushCube-v1` | ✓ | ✓ | ✓ | 50 |
+| `PushT-v1` | ✓ | ✓ | ✓ | 100 |
+| `RollBall-v1` | ✓ | ✓ | ✓ | 80 |
+| `StackCube-v1` | ✓ | ✓ | ✓ | 50 |
+| `StackPyramid-v1` | | ✓ | ✓ | 250 |
+| `TurnFaucet-v1` | | ✓ | | 200 |
+| `TwoRobotPickCube-v1` | ✓ | ✓ | ✓ | 100 |
+| `TwoRobotStackCube-v1` | ✓ | ✓ | ✓ | 100 |
+
+## Task details
+
+<AccordionGroup>
+
+  <Accordion title="PickCube-v1">
+    **Supported robots:** `panda`, `fetch`, `xarm6_robotiq`, `so100`, `widowxai`
+
+    Grasp a red cube and move it to a randomized 3D goal position (marked by a green sphere). This is the canonical baseline task for verifying that a new robot is properly configured.
+
+    **Randomizations:**
+    - Cube XY position on the table in `[-0.05, 0.05]²`
+    - Cube Z-axis rotation to a random angle
+    - Goal position XY in `[-0.05, 0.05]²`, Z in `[0, 0.3]`
+
+    **Success:** Cube within 0.025 m of goal and robot is static.
+
+    ```python
+    env = gym.make("PickCube-v1", robot_uids="panda")
+    ```
+  </Accordion>
+
+  <Accordion title="PickCubeSO100-v1">
+    **Supported robots:** `so100`
+
+    Variant of `PickCube-v1` configured for the SO-100 low-cost robot arm.
+
+    **Success:** Cube within `goal_thresh` of goal and robot is static.
+  </Accordion>
+
+  <Accordion title="PickCubeWidowXAI-v1">
+    **Supported robots:** `widowxai`
+
+    Variant of `PickCube-v1` configured for the WidowX AI robot arm.
+
+    **Success:** Cube within `goal_thresh` of goal and robot is static.
+  </Accordion>
+
+  <Accordion title="PushCube-v1">
+    **Supported robots:** `panda` (and compatible grippers)
+
+    Push a cube along the table surface to a circular target region in front of it.
+
+    **Randomizations:**
+    - Cube XY position in `[-0.05, 0.05]²`
+    - Target position fixed relative to cube initial position (`+[0.1 + goal_radius, 0]`)
+
+    **Success:** Cube XY within `goal_radius` (default 0.1 m) of target and cube remains on the table.
+  </Accordion>
+
+  <Accordion title="StackCube-v1">
+    **Supported robots:** `panda`
+
+    Pick up a red cube and stack it on top of a green cube, then release it without it falling.
+
+    **Randomizations:**
+    - Both cubes: random Z-axis rotation and non-colliding random XY positions
+
+    **Success:** Red cube is on top of green cube (within half cube size), red cube is static, and robot is not grasping it.
+  </Accordion>
+
+  <Accordion title="StackPyramid-v1">
+    **Supported robots:** `panda`
+
+    Place a red cube next to a green cube, then stack a blue cube on top of both to form a 3-cube pyramid.
+
+    **Randomizations:**
+    - All three cubes: random Z-axis rotation and non-colliding random XY positions
+
+    **Success:** Blue cube is static and resting on top of both the red and green cube; no cube is grasped.
+
+    <Note>Asset download not required. No dense reward provided.</Note>
+  </Accordion>
+
+  <Accordion title="PegInsertionSide-v1">
+    **Supported robots:** `panda`
+
+    Pick up an orange-white peg lying flat on the table and insert the orange end into a box with a matching hole from the side.
+
+    **Randomizations:**
+    - Peg half-length randomized in `[0.085, 0.125]` m; box half-length matches (reconfiguration)
+    - Peg radius randomized in `[0.015, 0.025]` m; box hole adds 0.003 m clearance (reconfiguration)
+    - Peg and box XY positions and Z-axis rotations randomized
+
+    **Success:** White end of the peg is within 0.015 m of the center of the box.
+  </Accordion>
+
+  <Accordion title="AssemblingKits-v1">
+    **Supported robots:** `panda`
+
+    Pick a misplaced shape from a kit board and insert it into the correct empty slot. Requires downloading the `assembling_kits` asset pack.
+
+    **Randomizations:**
+    - Kit geometry (already-inserted shapes and available holes) randomized at reconfiguration
+    - Misplaced shape geometry sampled from 20 different shapes at reconfiguration
+    - Misplaced shape XY position and Z-axis rotation randomized each episode
+
+    **Success:** Misplaced shape fully inserted into the correct slot.
+
+    <Note>Run `python -m mani_skill.utils.download_asset AssemblingKits-v1` before use.</Note>
+  </Accordion>
+
+  <Accordion title="LiftPegUpright-v1">
+    **Supported robots:** `panda`
+
+    Pick up a peg lying flat on the table and orient it upright.
+
+    **Randomizations:**
+    - Peg XY position in `[-0.1, 0.1]²`; placed flat along its length
+
+    **Success:** Absolute value of peg Y Euler angle within 0.08 of π/2, and Z position within 0.005 m of half-length (0.12 m).
+  </Accordion>
+
+  <Accordion title="PlugCharger-v1">
+    **Supported robots:** `panda`
+
+    Pick up a charger and insert it into a receptacle, both randomly positioned on the table.
+
+    **Randomizations:**
+    - Charger XY position and rotation randomized
+    - Receptacle XY position and rotation randomized
+
+    **Success:** Charger is inserted into the receptacle.
+  </Accordion>
+
+  <Accordion title="PickSingleYCB-v1">
+    **Supported robots:** `panda`
+
+    Pick up a random object sampled from the [YCB dataset](https://www.ycbbenchmarks.com/) and move it to a random goal position. Requires the `ycb` asset pack.
+
+    **Randomizations:**
+    - Object XY position in `[-0.05, 0.05]²` and Z-axis rotation randomized
+    - Object geometry sampled from any YCB object at reconfiguration
+
+    **Success:** Object within 0.025 m of goal, robot is static.
+
+    <Note>Run `python -m mani_skill.utils.download_asset PickSingleYCB-v1` before use.</Note>
+  </Accordion>
+
+  <Accordion title="PickClutterYCB-v1">
+    **Supported robots:** `panda`
+
+    Pick a target object from a cluttered pile of YCB objects. Requires `ycb` and `pick_clutter_ycb_configs` assets.
+
+    <Note>No dense reward or sparse reward currently provided. Run `python -m mani_skill.utils.download_asset PickClutterYCB-v1` before use.</Note>
+  </Accordion>
+
+  <Accordion title="PlaceSphere-v1">
+    **Supported robots:** `panda`
+
+    Pick up a sphere and place it into a shallow bin.
+
+    **Randomizations:**
+    - Bin initialized in `[0, 0.1] × [-0.1, 0.1]`
+    - Sphere initialized in `[-0.1, -0.05] × [-0.1, 0.1]`
+
+    **Success:** Sphere is placed in the bin; robot is static and gripper is open.
+  </Accordion>
+
+  <Accordion title="PokeCube-v1">
+    **Supported robots:** `panda`
+
+    Pick up a peg and use it to poke a red cube to a circular target region.
+
+    **Randomizations:**
+    - Peg XY position in `[-0.1, 0.1]²`; laid flat
+    - Cube X fixed relative to peg; cube Y in `[-0.1, 0.1]`; cube Z-rotation in `[-π/6, π/6]`
+    - Target position fixed relative to cube initial XY
+
+    **Success:** Cube XY within `goal_radius` (default 0.05 m) of target; robot is static.
+  </Accordion>
+
+  <Accordion title="PullCube-v1">
+    **Supported robots:** `panda`
+
+    Grasp a cube and pull it toward a target region behind the robot's starting reach.
+
+    **Randomizations:**
+    - Cube XY position in `[-0.1, 0.1]²`
+    - Target position fixed relative to cube (`cube_xy − [0.1 + goal_radius, 0]`)
+
+    **Success:** Cube XY within `goal_radius` (default 0.1 m) of target.
+  </Accordion>
+
+  <Accordion title="PullCubeTool-v1">
+    **Supported robots:** `panda`
+
+    Use an L-shaped tool to pull a cube that is out of the robot's direct reach into the reachable zone.
+
+    **Randomizations:**
+    - Cube position randomized in the out-of-reach region on the table
+    - Tool within the robot's reachable zone
+
+    **Success:** Cube XY position is within the arm's reachable region (marked on the table).
+  </Accordion>
+
+  <Accordion title="RollBall-v1">
+    **Supported robots:** `panda`
+
+    Push and roll a ball across the table to a target region at the other end.
+
+    **Randomizations:**
+    - Ball XY in `[0.2, 0.5] × [-0.4, 0.7]`
+    - Target XY in `[-0.4, -0.7] × [0.2, -0.9]`
+
+    **Success:** Ball XY within `goal_radius` (default 0.1 m) of target.
+  </Accordion>
+
+  <Accordion title="PushT-v1">
+    **Supported robots:** `panda`
+
+    Simulation of the [Diffusion Policy push-T task](https://diffusion-policy.cs.columbia.edu/). Push a T-shaped block into a goal T-shaped outline, then move the end-effector to an end-zone.
+
+    **Randomizations:**
+    - T block initial XY position in `[-1, 1] × [-1, 2]` relative to goal position
+    - T block initial Z-rotation in `[0, 2π]`
+
+    **Success:** T block covers at least 90% of the 2D goal T's area.
+  </Accordion>
+
+  <Accordion title="TurnFaucet-v1">
+    **Supported robots:** `panda`
+
+    Turn a faucet handle sampled from PartNet-Mobility. Requires the `partnet_mobility_faucet` asset.
+
+    **Success:** Faucet joint angle exceeds the task threshold.
+
+    <Note>Run `python -m mani_skill.utils.download_asset TurnFaucet-v1` before use.</Note>
+  </Accordion>
+
+  <Accordion title="TwoRobotPickCube-v1">
+    **Supported robots:** two `panda` arms
+
+    Collaborative task: the cube is reachable only by the left robot, and the goal position is reachable only by the right robot. The two robots must hand off the cube to reach the goal.
+
+    **Randomizations:**
+    - Cube XY randomized within left robot's reach
+    - Goal position randomized within right robot's reach
+    - Cube Z-axis rotation randomized
+
+    **Success:** Red cube is at the goal location.
+
+    ```python
+    env = gym.make("TwoRobotPickCube-v1")
+    ```
+  </Accordion>
+
+  <Accordion title="TwoRobotStackCube-v1">
+    **Supported robots:** two `panda` arms
+
+    Collaborative stacking: the right robot picks the green cube and places it on a target region; the left robot picks the blue cube and stacks it on top of the green cube.
+
+    **Randomizations:**
+    - Both cubes: random Z-axis rotations; XY positions randomized such that each cube is within reach of only one robot
+    - Target region randomized along the midline between the robots
+
+    **Success:** Blue cube stacked on green cube; green cube on target; neither cube is grasped.
+  </Accordion>
+
+</AccordionGroup>
